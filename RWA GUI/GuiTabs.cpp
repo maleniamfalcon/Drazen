@@ -21,16 +21,17 @@
 #include <ctime>
 #include <iomanip>
 #include <map>
+#include <random>
 #include <sstream>
 #include <string>
 #include <vector>
 
 namespace {
 
-// ---------------------------------------------------------------------------
+//
 // Palette: Midnight Blue (surfaces), Royal Blue (primary), Burgundy (accent).
 // Each value is (red, green, blue, alpha), 0..1.  Hex shown for reference.
-// ---------------------------------------------------------------------------
+//
 const ImVec4 MIDNIGHT       (0.027f, 0.043f, 0.141f, 1.0f);   // #070B24  page background
 const ImVec4 MIDNIGHT_DEEP  (0.016f, 0.027f, 0.098f, 1.0f);   // #040719  nav bar
 const ImVec4 MIDNIGHT_CARD  (0.059f, 0.086f, 0.216f, 1.0f);   // #0F1637  cards
@@ -59,8 +60,8 @@ ImFont* g_fontRegular = nullptr;
 ImFont* g_fontBold    = nullptr;
 
 // Navigation pages, in nav-bar order.
-const char* const PAGE_NAMES[] = {"Holders", "Mint", "Transfer", "Audit", "Reports"};
-const int         PAGE_COUNT   = 5;
+const char* const PAGE_NAMES[] = {"Holders", "Mint", "Transfer", "Audit", "Reports", "On-Chain"};
+const int         PAGE_COUNT   = 6;
 
 // ---------------------------------------------------------------------------
 // Settings for the asset: 1427 Maple St
@@ -84,6 +85,7 @@ bool               entryPassed(const AuditEntry& e) { return e.passed; }
 const std::string& entryReason(const AuditEntry& e) { return e.reason; }
 std::time_t        entryTime  (const AuditEntry& e) { return e.timestamp; }
 
+
 // ---------------------------------------------------------------------------
 // Counters the Transfer tab adds to, and the status strip and Reports read.
 // ---------------------------------------------------------------------------
@@ -94,7 +96,7 @@ int g_rejected = 0;
 // Small helpers
 // ---------------------------------------------------------------------------
 
-// 175000 cents -> "$1,750.00"
+// 175000 cents into "$1,750.00"
 std::string money(uint64_t cents) {
     std::string whole = std::to_string(cents / 100);
     for (int i = static_cast<int>(whole.size()) - 3; i > 0; i -= 3) whole.insert(i, ",");
@@ -110,6 +112,7 @@ std::string ownershipPercent(uint64_t balance) {
     out << bps / 100 << "." << std::setw(2) << std::setfill('0') << bps % 100 << "%";
     return out.str();
 }
+
 
 // Sum of every holder's balance. By the ledger's invariant this equals total minted.
 uint64_t sumOfBalances(HolderRegistry& registry, Ledger& book) {
@@ -355,28 +358,171 @@ void drawCountryPicker(const std::vector<JurisdictionInfo>& countries, int& coun
     }
 }
 
-// The 12 simulation investors, with their purchases. Used by "Load sample investors".
-struct SampleInvestor {
-    const char* name;
-    bool        kyc;
-    const char* country;
-    int         lockupDays;
-    uint64_t    dollars;
+// ---------------------------------------------------------------------------
+// Email verification + receipts
+// ---------------------------------------------------------------------------
+
+const long CODE_LIFETIME_SECONDS = 10 * 60;   // a code works for 10 minutes
+const int  CODE_ATTEMPTS         = 5;         // wrong guesses allowed before a new code is needed
+
+// One email address being confirmed with a 6-digit code.
+struct EmailCheck {
+    std::string pendingEmail;      // address the current code was sent to
+    std::string code;              // the 6 digits we expect back ("" = no code out)
+    std::time_t expires = 0;
+    int         attemptsLeft = 0;
+    char        codeInput[8] = ""; // what the user typed
+    std::string verifiedEmail;     // set once the right code is entered
+    std::string status;            // last message shown under the fields
 };
-const SampleInvestor SAMPLE[] = {
-    {"Aisha Rahman",  true,  "US",  0, 17500},
-    {"Omar Siddiq",   true,  "GB",  0,  5000},
-    {"Yusuf Karim",   true,  "US", 30, 15000},
-    {"Fatima Haddad", true,  "AE",  0, 10000},
-    {"James Carter",  true,  "US",  0,  7520},
-    {"Priya Nair",    true,  "GB",  0,  4000},
-    {"Noah Bennett",  true,  "US", 90,  6000},
-    {"Layla Mansour", true,  "AE",  0,  2500},
-    {"Lena Vogel",    true,  "DE",  0,     0},
-    {"Wei Zhang",     true,  "CN",  0,     0},
-    {"Sam Ortiz",     false, "US",  0,     0},
-    {"Grace Okafor",  true,  "GB",  0, 10000},
-};
+
+// Rough "name@domain.tld" check, so we don't send codes to obvious typos.
+bool looksLikeEmail(const std::string& s) {
+    const size_t at = s.find('@');
+    if (at == std::string::npos || at == 0 || s.find('@', at + 1) != std::string::npos) return false;
+    const size_t dot = s.find('.', at + 2);
+    if (dot == std::string::npos || dot + 1 >= s.size()) return false;
+    for (char c : s)
+        if (std::isspace(static_cast<unsigned char>(c))) return false;
+    return true;
+}
+
+// Random 6-digit code, e.g. "042917".
+std::string makeCode() {
+    static std::mt19937 rng(std::random_device{}());
+    std::uniform_int_distribution<int> digits(0, 999999);
+    char out[8];
+    std::snprintf(out, sizeof(out), "%06d", digits(rng));
+    return out;
+}
+
+// Email box, "Send code" button, then a code box + "Verify" once a code is out.
+// 'id' keeps two copies of these fields on one page apart. Returns true when the
+// address currently in 'email' has been verified (editing it afterwards un-verifies it).
+bool emailVerifyFields(const char* id, char* email, size_t emailSize, EmailCheck& check, Notifier& notifier) {
+    ImGui::PushID(id);
+    fieldLabel("Email");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##email", "name@example.com", email, emailSize);
+    const std::string current = email;
+
+    if (!current.empty() && current == check.verifiedEmail) {
+        badge("Email verified", GREEN);
+        ImGui::PopID();
+        return true;
+    }
+
+    if (ImGui::Button(check.code.empty() || check.pendingEmail != current ? "Send code" : "Resend code")) {
+        if (!notifier.isConfigured()) {
+            check.status = "Email isn't set up - see Email receipts below.";
+        } else if (!looksLikeEmail(current)) {
+            check.status = "Enter a valid email address first.";
+        } else {
+            check.pendingEmail = current;
+            check.code         = makeCode();
+            check.expires      = std::time(nullptr) + CODE_LIFETIME_SECONDS;
+            check.attemptsLeft = CODE_ATTEMPTS;
+            check.codeInput[0] = '\0';
+            check.status.clear();                      // the send result shows instead (below)
+            notifier.sendAsyncTo(current, "Your RWA verification code: " + check.code,
+                                 "Your verification code for the 1427 Maple St token registry is:\n\n"
+                                 "    " + check.code + "\n\n"
+                                 "It expires in 10 minutes. If you didn't ask for this, you can ignore this email.");
+        }
+    }
+
+    // The code box only appears while a code is out for the address that's in the box.
+    const bool codeOut = !check.code.empty() && check.pendingEmail == current;
+    if (codeOut) {
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(110);
+        ImGui::InputTextWithHint("##code", "6-digit code", check.codeInput, sizeof(check.codeInput),
+                                 ImGuiInputTextFlags_CharsDecimal);
+        ImGui::SameLine();
+        if (ImGui::Button("Verify")) {
+            if (std::time(nullptr) > check.expires) {
+                check.code.clear();
+                check.status = "That code expired - send a new one.";
+            } else if (check.code == check.codeInput) {
+                check.verifiedEmail = current;
+                check.code.clear();
+                check.status.clear();
+            } else if (--check.attemptsLeft <= 0) {
+                check.code.clear();
+                check.status = "Too many wrong codes - send a new one.";
+            } else {
+                check.status = "Wrong code. " + std::to_string(check.attemptsLeft) + " tries left.";
+            }
+            check.codeInput[0] = '\0';
+        }
+    }
+
+    if (!check.status.empty())
+        ImGui::TextColored(RED, "%s", check.status.c_str());
+    else if (codeOut)
+        ImGui::TextColored(notifier.lastSucceeded() ? GREY : RED, "%s", notifier.lastStatus().c_str());
+
+    ImGui::PopID();
+    return false;
+}
+
+// "17 Nov 2026, 14:02" in local time, for receipts.
+std::string receiptTime() {
+    std::time_t t = std::time(nullptr);
+    char out[64];
+    std::strftime(out, sizeof(out), "%d %b %Y, %H:%M", std::localtime(&t));
+    return out;
+}
+
+// Emails each side of a transfer that has a verified email:
+//   settled  -> sender gets a receipt, receiver gets a confirmation
+//   rejected -> only the sender is told, with every check and why it failed
+// Returns the IDs that were emailed, e.g. "A0001, A0002" ("" if nobody was).
+std::string sendTransferReceipts(Notifier& notifier, HolderRegistry& registry,
+                                 const std::string& from, const std::string& to, uint64_t amount, bool settled,
+                                 const std::vector<AuditEntry>& checks, uint64_t fromBalance, uint64_t toBalance) {
+    if (!notifier.enabled() || !notifier.isConfigured()) return "";
+
+    const Holder* sender   = registry.findHolder(from);
+    const Holder* receiver = registry.findHolder(to);
+    const std::string senderName   = sender   ? sender->name   : from;
+    const std::string receiverName = receiver ? receiver->name : to;
+
+    std::string details = "Asset:   1427 Maple St, Tulsa OK (MAPLE)\n"
+                          "From:    " + from + " - " + senderName + "\n"
+                          "To:      " + to + " - " + receiverName + "\n"
+                          "Tokens:  " + std::to_string(amount) + "\n"
+                          "Value:   " + money(amount * PRICE_CENTS) + "\n"
+                          "Time:    " + receiptTime() + "\n";
+    std::string checkLines = "\nCompliance checks:\n";
+    for (const AuditEntry& e : checks)
+        checkLines += std::string("  ") + (entryPassed(e) ? "PASS  " : "FAIL  ") +
+                      entryEvent(e) + " - " + entryReason(e) + "\n";
+
+    std::string emailed;
+    if (sender && !sender->email.empty()) {
+        std::string subject, body = "Hi " + senderName + ",\n\n";
+        if (settled) {
+            subject = "Receipt: you sent " + std::to_string(amount) + " MAPLE tokens to " + to;
+            body   += "Your transfer has settled. This is your receipt.\n\n" + details +
+                      "Your new balance: " + std::to_string(fromBalance) + " tokens\n";
+        } else {
+            subject = "Transfer rejected: " + std::to_string(amount) + " MAPLE tokens to " + to;
+            body   += "Your transfer was rejected by the compliance checks. No tokens moved.\n\n" + details;
+        }
+        notifier.sendAsyncTo(sender->email, subject, body + checkLines);
+        emailed = from;
+    }
+    if (settled && receiver && !receiver->email.empty() && to != from) {
+        std::string subject = "Confirmation: you received " + std::to_string(amount) + " MAPLE tokens from " + from;
+        std::string body    = "Hi " + receiverName + ",\n\n"
+                              "Tokens have been transferred to you.\n\n" + details +
+                              "Your new balance: " + std::to_string(toBalance) + " tokens\n";
+        notifier.sendAsyncTo(receiver->email, subject, body + checkLines);
+        emailed += (emailed.empty() ? "" : ", ") + to;
+    }
+    return emailed;
+}
 
 } // namespace
 
@@ -539,13 +685,14 @@ void drawNavBar(int& page) {
 
 void drawPageHeader(int page) {
     static const char* const titles[PAGE_COUNT] = {
-        "Investor registry", "Token issuance", "Transfers", "Audit trail", "Reports"};
+        "Investor registry", "Token issuance", "Transfers", "Audit trail", "Reports", "On-Chain"};
     static const char* const subtitles[PAGE_COUNT] = {
         "Onboard investors and track who owns 1427 Maple St.",
         "Turn investment dollars into property tokens at $50 each.",
         "Every transfer runs KYC, jurisdiction, lock-up and ownership-cap checks.",
         "Append-only record of every compliance decision.",
-        "Cap table, supply and compliance outcomes at a glance."};
+        "Cap table, supply and compliance outcomes at a glance.",
+        "Review On-Chain Settlments"};
     if (page < 0 || page >= PAGE_COUNT) page = 0;
 
     boldText("TOKENIZED REAL ESTATE", 12.0f, ROYAL_LIGHT);
@@ -585,24 +732,32 @@ void drawStatusStrip(HolderRegistry& registry, Ledger& book, Audit& audit) {
 // ===========================================================================
 // TAB 1 — HOLDERS
 // ===========================================================================
-void drawHoldersTab(HolderRegistry& registry, Ledger& book,
-                    const std::vector<JurisdictionInfo>& countries) {
+void drawHoldersTab(HolderRegistry& registry, Ledger& book, Database& db,
+                    const std::vector<JurisdictionInfo>& countries, Notifier& notifier) {
     // ---- form values (static = kept between frames) ----
     static char name[64]     = "";
+    static char email[128]   = "";
+    static EmailCheck emailCheck;
     static int  countryIndex = 0;
     static bool kyc          = true;
     static int  lockDays     = 0;
     static std::string status;
-    static bool sampleLoaded = false;
+
+    // ---- "add email to an existing holder" values ----
+    static int  existingIndex = 0;
+    static char existingEmail[128] = "";
+    static EmailCheck existingCheck;
+    static std::string existingStatus;
 
     const float height = fillHeight();
 
     // Left card: the form.
-    beginCard("holders_form", ImVec2(380, height));
+    beginCard("holders_form", ImVec2(400, height));
     heading("Register a holder");
     fieldLabel("Full name");
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::InputTextWithHint("##name", "e.g. Aisha Rahman", name, sizeof(name));
+    const bool emailVerified = emailVerifyFields("new_holder", email, sizeof(email), emailCheck, notifier);
     drawCountryPicker(countries, countryIndex);
     fieldLabel("Lock-up days");
     ImGui::SetNextItemWidth(-FLT_MIN);
@@ -614,6 +769,8 @@ void drawHoldersTab(HolderRegistry& registry, Ledger& book,
     if (primaryButton("Register holder")) {
         if (name[0] == '\0') {
             status = "Enter a name first.";
+        } else if (!emailVerified) {
+            status = "Verify the holder's email first (Send code, then Verify).";
         } else if (countries.empty()) {
             status = "No countries loaded - cannot register.";
         } else {
@@ -622,40 +779,68 @@ void drawHoldersTab(HolderRegistry& registry, Ledger& book,
             h.KYCVerified      = kyc;
             h.jurisdictionCode = countries[countryIndex].code;
             h.lockupEndDate    = lockDays > 0 ? std::time(nullptr) + lockDays * SECONDS_PER_DAY : 0;
+            h.email            = email;                // already verified above
 
             std::string id = registry.addHolder(h);   // ENGINE: create the holder
             if (id.empty()) {
                 status = "Registration failed.";
             } else {
                 book.openAccount(id);                  // ENGINE: give them a 0-token account
+                h.id = id;                             // the registry picked the ID; save it with that ID
                 status = "Registered " + id + " (" + std::string(name) + ")";
-                name[0] = '\0';                        // clear the box for the next person
+                if (!db.saveHolderToDb(h)) status += " - NOT saved to database";   // DATABASE
+                name[0]  = '\0';                       // clear the form for the next person
+                email[0] = '\0';
+                emailCheck = EmailCheck();
             }
         }
     }
     if (!status.empty()) ImGui::TextColored(ROYAL_LIGHT, "%s", status.c_str());
 
+    // ---- Existing holders (e.g. loaded from the database) can add a verified email too ----
     ImGui::Dummy(ImVec2(0, 8));
-    heading("Sample data");
-    if (sampleLoaded) ImGui::BeginDisabled();        // grey the button out after one use
-    if (secondaryButton("Load sample investors", ImVec2(-FLT_MIN, 38))) {
-        const std::time_t now = std::time(nullptr);
-        for (const SampleInvestor& s : SAMPLE) {
-            Holder h;
-            h.name             = s.name;
-            h.KYCVerified      = s.kyc;
-            h.jurisdictionCode = s.country;
-            h.lockupEndDate    = s.lockupDays > 0 ? now + s.lockupDays * SECONDS_PER_DAY : 0;
-            std::string id = registry.addHolder(h);
-            if (id.empty()) continue;
-            book.openAccount(id);
-            if (s.dollars > 0) book.mint(id, s.dollars * 100 / PRICE_CENTS);   // dollars -> tokens
+    heading("Add email to a holder");
+    std::vector<std::string> ids, labels;
+    holderLists(registry, book, ids, labels);
+    holderCombo("Holder", labels, existingIndex);
+    if (!ids.empty()) {
+        const Holder* picked = registry.findHolder(ids[existingIndex]);
+        if (picked && !picked->email.empty())
+            ImGui::TextColored(GREY, "Current: %s", picked->email.c_str());
+
+        const bool verified = emailVerifyFields("existing_holder", existingEmail, sizeof(existingEmail),
+                                                existingCheck, notifier);
+        ImGui::BeginDisabled(!verified);
+        if (ImGui::Button("Save email", ImVec2(-FLT_MIN, 0)) && picked) {
+            Holder updated = *picked;
+            updated.email  = existingEmail;
+            registry.updateHolder(updated);                                  // ENGINE
+            existingStatus = "Saved email for " + updated.id;
+            if (!db.updateHolderEmail(updated.id, updated.email))             // DATABASE
+                existingStatus += " - NOT saved to database";
+            existingEmail[0] = '\0';
+            existingCheck = EmailCheck();
         }
-        sampleLoaded = true;
-        status = "Loaded 12 sample investors.";
+        ImGui::EndDisabled();
     }
-    if (sampleLoaded) ImGui::EndDisabled();
-    ImGui::TextColored(GREY, "Use once, at the start of a demo.");
+    if (!existingStatus.empty()) ImGui::TextColored(ROYAL_LIGHT, "%s", existingStatus.c_str());
+
+    // ---- Sender account + receipts switch ----
+    ImGui::Dummy(ImVec2(0, 8));
+    heading("Email receipts");
+    if (!notifier.isConfigured()) {
+        ImGui::TextColored(RED, "Not set up.");
+        ImGui::TextWrapped("In Xcode: Product > Scheme > Edit Scheme > Run > Arguments > Environment Variables. "
+                           "Add RWA_GMAIL_USER (your Gmail address) and RWA_GMAIL_APP_PASSWORD "
+                           "(the 16-character app password, no spaces). Then run the app again.");
+    } else {
+        ImGui::TextColored(GREY, "Sending from: %s", notifier.sender().c_str());
+        bool on = notifier.enabled();
+        if (ImGui::Checkbox("Email transfer receipts", &on)) notifier.setEnabled(on);
+        ImGui::TextWrapped("Settled: sender gets a receipt, receiver a confirmation. "
+                           "Rejected: sender gets the reasons.");
+        ImGui::TextColored(notifier.lastSucceeded() ? GREEN : GREY, "%s", notifier.lastStatus().c_str());
+    }
     endCard();
 
     // Right card: the table.
@@ -663,10 +848,11 @@ void drawHoldersTab(HolderRegistry& registry, Ledger& book,
     beginCard("holders_table", ImVec2(0, height));
     heading(("Holders (" + std::to_string(registry.getHolders().size()) + ")").c_str());
 
-    if (ImGui::BeginTable("holders", 7, TABLE_FLAGS | ImGuiTableFlags_ScrollY)) {
+    if (ImGui::BeginTable("holders", 8, TABLE_FLAGS | ImGuiTableFlags_ScrollY)) {
         ImGui::TableSetupScrollFreeze(0, 1);           // header stays visible while scrolling
         ImGui::TableSetupColumn("ID");
         ImGui::TableSetupColumn("Name");
+        ImGui::TableSetupColumn("Email");
         ImGui::TableSetupColumn("Country");
         ImGui::TableSetupColumn("KYC");
         ImGui::TableSetupColumn("Lock-up");
@@ -683,6 +869,9 @@ void drawHoldersTab(HolderRegistry& registry, Ledger& book,
             ImGui::TableNextRow();
             ImGui::TableNextColumn(); ImGui::TextColored(ROYAL_LIGHT, "%s", id.c_str());
             ImGui::TableNextColumn(); ImGui::TextUnformatted(h.name.c_str());
+            ImGui::TableNextColumn();
+            if (h.email.empty()) ImGui::TextColored(GREY, "-");
+            else                 ImGui::TextUnformatted(h.email.c_str());
             ImGui::TableNextColumn(); ImGui::TextUnformatted(h.jurisdictionCode.c_str());
             ImGui::TableNextColumn(); badge(h.KYCVerified ? "Verified" : "Pending", h.KYCVerified ? GREEN : RED);
             ImGui::TableNextColumn();
@@ -699,7 +888,7 @@ void drawHoldersTab(HolderRegistry& registry, Ledger& book,
 // ===========================================================================
 // TAB 2 — MINT
 // ===========================================================================
-void drawMintTab(HolderRegistry& registry, Ledger& book) {
+void drawMintTab(HolderRegistry& registry, Ledger& book, Database& db) {
     static int selected = 0;
     static int dollars  = 0;
     static std::string status;
@@ -735,7 +924,10 @@ void drawMintTab(HolderRegistry& registry, Ledger& book) {
         const std::string& id = ids[selected];
         bool ok = tokens > 0 && book.mint(id, tokens);  // ENGINE: refuses 0 or past the supply cap
         issued.push_back({id, cents, tokens, ok});
-        if (ok)               status = "Minted " + std::to_string(tokens) + " tokens to " + id;
+        if (ok) {
+            status = "Minted " + std::to_string(tokens) + " tokens to " + id;
+            if (!db.recordMintToDb(id, tokens)) status += " - NOT saved to database";   // DATABASE
+        }
         else if (tokens == 0) status = "Enter at least $50 (one token).";
         else                  status = "Refused: only " + std::to_string(remaining) + " tokens left.";
     }
@@ -779,7 +971,8 @@ void drawMintTab(HolderRegistry& registry, Ledger& book) {
 // ===========================================================================
 // TAB 3 — TRANSFER
 // ===========================================================================
-void drawTransferTab(HolderRegistry& registry, Ledger& book, TransferCoordinator& coord, Audit& audit) {
+void drawTransferTab(HolderRegistry& registry, Ledger& book, TransferCoordinator& coord, Audit& audit,
+                     Database& db, Notifier& notifier) {
     static int fromIndex = 0;
     static int toIndex   = 1;
     static int amount    = 0;
@@ -826,6 +1019,17 @@ void drawTransferTab(HolderRegistry& registry, Ledger& book, TransferCoordinator
         lastSummary = lastFrom + " -> " + lastTo + " | " + std::to_string(amount) + " tokens";
         hasResult   = true;
         message.clear();
+        // DATABASE: only settled transfers change balances, so only those are saved.
+        if (lastOk && !db.recordTransferToDb(lastFrom, lastTo, static_cast<uint64_t>(amount)))
+            message = "Transfer settled but was NOT saved to the database.";
+
+        // EMAIL: receipt / confirmation to whichever side has a verified email.
+        std::string emailed = sendTransferReceipts(notifier, registry, lastFrom, lastTo,
+                                                   static_cast<uint64_t>(amount), lastOk, lastChecks,
+                                                   fromAfter, toAfter);
+        if (!emailed.empty())
+            message += (message.empty() ? "" : " ") + std::string(lastOk ? "Receipts" : "Rejection notice") +
+                       " emailed to " + emailed + ".";
     }
 
     ImGui::Dummy(ImVec2(0, 8));
@@ -986,12 +1190,16 @@ void drawReportsTab(HolderRegistry& registry, Ledger& book, Audit& audit) {
     keyValue("Unsold", std::to_string(MAX_SUPPLY - minted) + " tokens");
 
     heading("Invariant");
-    // The sum of balances is also how 'minted' is computed here, so this checks it
-    // against the ledger's own counter when your Ledger has totalMinted():
-    //     bool ok = (minted == book.totalMinted());
-    badge("HOLDS", GREEN);
+    // 'minted' is the sum of balances; compare it against the ledger's own mint counter,
+    // which is tracked independently in Ledger::mint().
+    const uint64_t counted = book.totalMinted();
+    const bool ok = (minted == counted);
+    badge(ok ? "HOLDS" : "BROKEN", ok ? GREEN : RED);
     ImGui::SameLine();
-    ImGui::Text("Sum of balances = %llu tokens", static_cast<unsigned long long>(minted));
+    ImGui::TextColored(ok ? WHITE : RED, "Sum of balances = %llu tokens",
+                       static_cast<unsigned long long>(minted));
+    ImGui::TextColored(ok ? GREY : RED, "Ledger total minted = %llu tokens",
+                       static_cast<unsigned long long>(counted));
 
     heading("Transfers");
     keyValue("Settled",  std::to_string(g_settled),  GREEN);

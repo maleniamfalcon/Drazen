@@ -1,0 +1,16 @@
+
+// int main() {
+    HolderRegistry registery;
+    Audit audit {registery};
+    audit.record("A001", "KYC", true, " ");
+    audit.printALL();
+    std::cout << audit.getEntries().size();
+   
+    
+}
+
+// results : All tests based purely on Audit Class passed
+ ID Not Found  // A001 was never a registered user
+2026-10-12 19:57:55 // timestamp test passed
+ A001 KYC Passed // kyc passed ( via my input)
+1 // recorded 1 entry becuase thats all i added, record test passed;

@@ -1,21 +1,54 @@
 #pragma once
 #include "common.h"
+#include "HolderRegistry.h"
+#include <string>
+#include <ctime>
+#include <iomanip>
+
 
 struct Transfer {
     std::string from;
     std::string to;
-    double amount;
+    uint64_t amount;
     time_t timestamp;
+    std::string txHash;
 };
 
-class ledger {
+struct Asset {
+    std::string iD;
+    std::string name;
+    uint64_t totalUnits;
+    uint64_t valuation;
+    uint64_t pricePerUnit;
+};
+
+
+class Ledger {
 public:
-    double getbalance(const std::string& holderID) const;  // gets balance from holder and checks for duplicates
-    double transfer(const std::string& from,const std::string& to, double amount); // transfers from amount into balances
-        
-    
+    // The ledger is built WITH a registry so it can ask "is this person registered?"
+    // It holds a const reference: it can read the registry but never change it.
+    // Rule: the registry must be created before the ledger and live at least as long.
+    explicit Ledger(const HolderRegistry& registry, std::uint64_t maxSupply);
+    //const function named maxSupply() that returns maxsupply_. It works like getbalance, but with no parameter.
+
+     std::uint64_t maxsupply() const {
+        return maxsupply_;
+    }
+    // running total of every successful mint; should always equal the sum of all balances
+    std::uint64_t totalMinted() const {
+        return totalsupplyminted_;
+    }
+    bool openAccount(const std::string& holderID);   // false if ID is empty, not registered, or already has an account
+    bool mint(const std::string& holderID,uint64_t amount);
+    [[nodiscard]] uint64_t getbalance(const std::string& holderID) const;  // gets balance from holder and checks for duplicates
+    bool transfer(const std::string& from,const std::string& to, uint64_t amount); // transfers from amount into balances
+    void printHistory(const std::string& holderID) const; // prints the vector containing the history of from, to and amount between users
+
 private:
-    std::map<std::string, double> balances_;
-    std::vector<Transfer> history;
-    std::uint64_t totalsupply = 21000000;
+    const HolderRegistry& registry_; // reference to the live registry (not a copy)
+    std::map<std::string, uint64_t> balances_; // holds balances
+    std::vector<Transfer> history_; // vector called history to store information relating to the transder struct
+    std::uint64_t totalsupplyminted_ = 0; // the total supply of tokens minted
+    std::uint64_t maxsupply_;//  the total supply of tokens
+
 };

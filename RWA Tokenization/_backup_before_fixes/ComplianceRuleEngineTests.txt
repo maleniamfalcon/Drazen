@@ -1,0 +1,202 @@
+ 
+//
+//  check.hpp
+//  RWA Tokenization
+//
+//  Created by Ubaid Khan on 11/10/26.
+//
+
+
+
+const std::time_t DAY = 86400;   // seconds in one day
+int failures = 0;
+
+// Prints PASS/FAIL and keeps count of failures
+void check(const std::string& testName, bool condition) {
+    std::cout << (condition ? "[PASS] " : "[FAIL] ") << testName << std::endl;
+    if (!condition) failures++;
+}
+
+// Builds a real calendar date (fixes the 12/20/2029 == 0 problem)
+std::time_t makeDate(int year, int month, int day) {
+    std::tm t{};
+    t.tm_year = year - 1900;   // years since 1900
+    t.tm_mon  = month - 1;     // months start at 0
+    t.tm_mday = day;
+    t.tm_isdst = -1;           // let the system work out daylight saving
+    return std::mktime(&t);
+}
+
+// Arrange + Act: makes a sender with the given lockup date and runs the rule
+RuleResult runLockup(std::time_t lockupEnd, std::time_t transferDate) {
+    Holder sender   {"Ubaid Khan", "A001", "US", true, "0xA11c000000000000000000000000000000000001", lockupEnd};
+    Holder receiver {"Nabah Khan", "A002", "US", true, "0xA11c000000000000000000000000000000000002", 0};
+    TransferContext ctx {sender, receiver, transferDate, 50, 9900, 30};
+    LockupRule lock;
+    return lock.evaluate(ctx);
+}
+
+// Arrange + Act: runs the ownership cap rule for a receiver with the given balance and transfer amount
+RuleResult runCap(std::uint32_t capBps, std::uint64_t receiverBalance, std::uint64_t amount, std::uint64_t maxSupply) {
+    Holder sender   {"Ubaid Khan", "A001", "US", true, "0xA11c000000000000000000000000000000000001", 0};
+    Holder receiver {"Nabah Khan", "A002", "US", true, "0xA11c000000000000000000000000000000000002", 0};
+    TransferContext ctx {sender, receiver, time(0), amount, maxSupply, receiverBalance};
+    OwnershipCapRule cap(capBps);
+    return cap.evaluate(ctx);
+}
+
+// Arrange + Act: runs the KYC rule with the given verification status for each party
+RuleResult runKyc(bool senderVerified, bool receiverVerified) {
+    Holder sender   {"Ubaid Khan", "A001", "US", senderVerified, "0xA11c000000000000000000000000000000000001", 0};
+    Holder receiver {"Nabah Khan", "A002", "US", receiverVerified, "0xA11c000000000000000000000000000000000002", 0};
+    TransferContext ctx {sender, receiver, time(0), 50, 9900, 30};
+    KYCRule kyc;
+    return kyc.evaluate(ctx);
+}
+
+// Arrange + Act: runs the jurisdiction rule with the given allow-list and party jurisdictions
+RuleResult runJurisdiction(const std::set<std::string>& allowed, const std::string& senderCode, const std::string& receiverCode) {
+    Holder sender   {"Ubaid Khan", "A001", senderCode, true, "0xA11c000000000000000000000000000000000001", 0};
+    Holder receiver {"Nabah Khan", "A002", receiverCode, true, "0xA11c000000000000000000000000000000000002", 0};
+    TransferContext ctx {sender, receiver, time(0), 50, 9900, 30};
+    Jurisdiction juris(allowed);
+    return juris.evaluate(ctx);
+}
+
+int main() {
+    std::time_t now = time(0);
+
+    std::cout << "--- LockupRule ---" << std::endl;
+
+    // 1. Still locked: lockup ends 30 days from now
+    RuleResult locked = runLockup(now + 30 * DAY, now);
+    check("Locked sender is blocked", locked.passed == false);
+    check("Locked reason mentions lock", locked.reason.find("has a lock") != std::string::npos);
+
+    // 2. Lock expired: lockup ended 30 days ago
+    RuleResult expired = runLockup(now - 30 * DAY, now);
+    check("Expired lockup passes", expired.passed == true);
+
+    // 3. Never locked: lockupEndDate = 0
+    RuleResult never = runLockup(0, now);
+    check("No lockup passes", never.passed == true);
+
+    // 4. Boundary: lockup ends exactly at transfer time (rule uses '>', so this should pass)
+    RuleResult boundary = runLockup(now, now);
+    check("Lockup ending exactly now passes", boundary.passed == true);
+
+    // 5. Real calendar dates: locked until 12/20/2029, transfer on 11/3/2026
+    RuleResult calendar = runLockup(makeDate(2029, 12, 20), makeDate(2026, 11, 3));
+    check("Calendar-date lockup is blocked", calendar.passed == false);
+
+    // 6. Polymorphism: calling through the base class gives the same result
+    Holder sender   {"Ubaid Khan", "A001", "US", true, "0x1", now + 30 * DAY};
+    Holder receiver {"Nabah Khan", "A002", "US", true, "0x2", 0};
+    TransferContext ctx {sender, receiver, now, 50, 9900, 30};
+    LockupRule lock;
+    const ComplianceRule& rule = lock;
+    check("Base-class call matches direct call",
+          rule.evaluate(ctx).passed == lock.evaluate(ctx).passed);
+
+    // 7. name() and rule field
+    check("name() is LockupEndDate", lock.name() == "LockupEndDate");
+    check("Result records rule name", locked.rule == "LockupEndDate");
+
+    std::cout << "\n--- OwnershipCapRule (cap 2500 bps = 25% of 10000 = 2500 tokens) ---" << std::endl;
+
+    // 1. Well under the cap
+    check("Small transfer under cap passes", runCap(2500, 100, 50, 10000).passed == true);
+
+    // 2. Receiver already over the cap
+    RuleResult over = runCap(2500, 3000, 10, 10000);
+    check("Receiver already over cap is blocked", over.passed == false);
+    check("Blocked reason mentions limit", over.reason.find("exceeds limit") != std::string::npos);
+
+    // 3. Transfer pushes receiver over the cap (2000 + 1000 = 3000 > 2500)
+    check("Transfer that pushes receiver over cap is blocked", runCap(2500, 2000, 1000, 10000).passed == false);
+
+    // 4. Boundary: lands exactly on the cap (2000 + 500 = 2500)
+    check("Transfer landing exactly on cap passes", runCap(2500, 2000, 500, 10000).passed == true);
+
+    // 5. Boundary: one token over the cap (2000 + 501 = 2501)
+    check("Transfer one token over cap is blocked", runCap(2500, 2000, 501, 10000).passed == false);
+
+    // 6. Configured cap is respected: 1000 bps = 10% = 1000 tokens, 1500 is over it
+    check("10% cap blocks 15% holding", runCap(1000, 1000, 500, 10000).passed == false);
+
+    // 7. Configured cap is respected: 5000 bps = 50% = 5000 tokens, 4000 is under it
+    check("50% cap allows 40% holding", runCap(5000, 3000, 1000, 10000).passed == true);
+
+    // 8. name() and rule field
+    OwnershipCapRule cap(2500);
+    check("name() is Ownership Cap Rule", cap.name() == "Ownership Cap Rule");
+    check("Result records rule name", over.rule == "Ownership Cap Rule");
+
+    std::cout << "\n--- KYCRule ---" << std::endl;
+
+    // 1. Both parties verified
+    RuleResult bothOk = runKyc(true, true);
+    check("Both verified passes", bothOk.passed == true);
+
+    // 2. Sender not verified
+    RuleResult senderBad = runKyc(false, true);
+    check("Unverified sender is blocked", senderBad.passed == false);
+    check("Reason names the sender", senderBad.reason.find("A001") != std::string::npos);
+
+    // 3. Receiver not verified
+    RuleResult receiverBad = runKyc(true, false);
+    check("Unverified receiver is blocked", receiverBad.passed == false);
+    check("Reason names the receiver", receiverBad.reason.find("A002") != std::string::npos);
+
+    // 4. Neither verified: sender is checked first, so the reason should name the sender
+    RuleResult neither = runKyc(false, false);
+    check("Neither verified is blocked", neither.passed == false);
+    check("Sender is reported first", neither.reason.find("A001") != std::string::npos);
+
+    // 5. name() and rule field
+    KYCRule kyc;
+    check("name() is KYC Rule", kyc.name() == "KYC Rule");
+    check("Result records rule name", senderBad.rule == "KYC Rule");
+
+    std::cout << "\n--- JurisdictionRule (allowed: US, GB, CA) ---" << std::endl;
+    const std::set<std::string> allowed {"US", "GB", "CA"};
+
+    // 1. Both parties in allowed jurisdictions
+    check("Both allowed passes", runJurisdiction(allowed, "US", "GB").passed == true);
+
+    // 2. Sender restricted
+    RuleResult senderRestricted = runJurisdiction(allowed, "KP", "US");
+    check("Restricted sender is blocked", senderRestricted.passed == false);
+    check("Reason names sender and code",
+          senderRestricted.reason.find("A001") != std::string::npos &&
+          senderRestricted.reason.find("KP") != std::string::npos);
+
+    // 3. Receiver restricted
+    RuleResult receiverRestricted = runJurisdiction(allowed, "US", "IR");
+    check("Restricted receiver is blocked", receiverRestricted.passed == false);
+    check("Reason names receiver and code",
+          receiverRestricted.reason.find("A002") != std::string::npos &&
+          receiverRestricted.reason.find("IR") != std::string::npos);
+
+    // 4. Both restricted: sender is checked first
+    RuleResult bothRestricted = runJurisdiction(allowed, "KP", "IR");
+    check("Both restricted is blocked", bothRestricted.passed == false);
+    check("Sender is reported first", bothRestricted.reason.find("KP") != std::string::npos);
+
+    // 5. Codes are case-sensitive: "us" is not "US"
+    check("Lowercase code is blocked", runJurisdiction(allowed, "us", "US").passed == false);
+
+    // 6. Empty code is blocked
+    check("Empty code is blocked", runJurisdiction(allowed, "", "US").passed == false);
+
+    // 7. Empty allow-list blocks everyone
+    check("Empty allow-list blocks transfer", runJurisdiction({}, "US", "US").passed == false);
+
+    // 8. name() and rule field
+    Jurisdiction juris(allowed);
+    check("name() is Jurisdiction Rule", juris.name() == "Jurisdiction Rule");
+    check("Result records rule name", senderRestricted.rule == "Jurisdiction Rule");
+
+    std::cout << "\n" << (failures == 0 ? "All tests passed" : std::to_string(failures) + " test(s) failed") << std::endl;
+    return failures == 0 ? 0 : 1;
+}

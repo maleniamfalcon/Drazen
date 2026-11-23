@@ -1,0 +1,32 @@
+void testRegistry() {
+    std::cout << "\n--- HolderRegistry ---\n";
+    HolderRegistry registry;
+
+    // Holder fields: id, name, wallet, kycVerified, jurisdiction, lockUpEnd
+    // An empty id ("") means "let the registry generate one".
+    std::string aisha = registry.addHolder({"", "Aisha Rahman", "0xA11c", true,  "US", 0});
+    std::string omar  = registry.addHolder({"", "Omar Siddiq",  "0xB22d", true,  "GB", 0});
+    std::string yusuf = registry.addHolder({"", "Yusuf Karim",  "0xC33e", false, "AE", 0});
+
+    check(aisha == "A0001", "first holder gets ID A0001");
+    check(omar  == "A0002", "second holder gets ID A0002");
+    check(yusuf == "A0003", "third holder gets ID A0003");
+    check(registry.size() == 3, "registry has 3 holders");
+
+    const Holder* found = registry.findHolder(omar);
+    check(found != nullptr && found->name == "Omar Siddiq", "findHolder finds Omar");
+    check(registry.findHolder("A9999") == nullptr, "unknown ID returns nullptr");
+    check(registry.size() == 3, "looking up A9999 didn't add anything");
+
+    // A caller-supplied ID is kept; a second one with the same ID is refused
+    check(registry.addHolder({"H010", "Loaded", "0x0", true, "US", 0}) == "H010", "supplied ID H010 is kept");
+    check(registry.addHolder({"H010", "Dup",    "0x0", true, "US", 0}).empty(), "duplicate H010 is refused");
+    check(registry.addHolder({"", "Next", "0x0", true, "US", 0}) == "A0004", "refused duplicate didn't skip a number");
+
+    // updateHolder changes an existing holder, never adds one
+    Holder y = *registry.findHolder(yusuf);
+    y.kycVerified = true;
+    check(registry.updateHolder(y), "update A0003 works");
+    check(registry.findHolder(yusuf)->kycVerified, "A0003 is now KYC-verified");
+    check(!registry.updateHolder({"Z9999", "Ghost", "0x0", true, "US", 0}), "updating an unknown ID is refused");
+}

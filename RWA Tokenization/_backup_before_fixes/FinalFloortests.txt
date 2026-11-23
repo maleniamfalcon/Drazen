@@ -1,0 +1,225 @@
+
+
+
+//
+//  main.cpp  —  FINAL TEST: every module, then the whole system end to end
+//  RWA Tokenization
+//
+//  Each CHECK prints PASS or FAIL. The last line tells you how many passed.
+//  If a FAIL appears, the message names the module and what it expected.
+//
+
+#include "common.h"
+#include "Holder.h"
+#include "HolderRegistry.h"
+#include "Ledger.h"
+#include "Audit.h"
+#include "TransferRequest.h"
+#include "CustodyModule.h"
+#include "ComplianceRule.h"
+#include "KYCRule.h"
+#include "JurisdictionRule.h"
+#include "LockupRule.h"
+#include "OwnershipCapRule.h"
+#include "ComplianceRuleEngine.h"
+#include "TransferCoordinator.h"
+
+// ---------- tiny test helper ----------
+int passed = 0, failed = 0;
+void check(bool condition, const std::string& what) {
+    if (condition) { passed++; std::cout << "  PASS  " << what << "\n"; }
+    else           { failed++; std::cout << "  FAIL  " << what << "  <-----\n"; }
+}
+void section(const std::string& title) {
+    std::cout << "\n=== " << title << " ===\n";
+}
+
+// Builds a holder by field NAME, so the order of fields in Holder.h doesn't matter.
+Holder makeHolder(const std::string& name, bool kyc, const std::string& country, time_t lockupEnd) {
+    Holder h;
+    h.name = name;
+    h.KYCVerified = kyc;
+    h.jurisdictionCode = country;
+    h.lockupEndDate = lockupEnd;
+    return h;            // id left empty -> the registry generates it
+}
+
+int main() {
+    const time_t now = time(nullptr);
+    const time_t in30days = now + 30 * 86400;
+
+    // =====================================================================
+    section("1. HolderRegistry");
+    // =====================================================================
+    HolderRegistry registry;
+    registry.IdNum(1);
+    registry.IdChar('A');
+    std::string aisha = registry.addHolder(makeHolder("Aisha Rahman", true,  "US", 0));
+    std::string omar  = registry.addHolder(makeHolder("Omar Siddiq",  true,  "GB", 0));
+    std::string yusuf = registry.addHolder(makeHolder("Yusuf Karim",  true,  "US", in30days));
+    std::string lena  = registry.addHolder(makeHolder("Lena Vogel",   true,  "DE", 0));
+    std::string sam   = registry.addHolder(makeHolder("Sam Ortiz",    false, "US", 0));
+
+    check(aisha == "A0001" && omar == "A0002" && sam == "A0005", "IDs are generated in order (A0001 ... A0005)");
+    check(registry.findHolder(aisha) != nullptr,  "findHolder finds an existing holder");
+    check(registry.findHolder("Z9999") == nullptr, "findHolder returns nullptr for an unknown ID");
+
+    Holder duplicate = makeHolder("Copy of Aisha", true, "US", 0);
+    duplicate.id = aisha;
+    check(registry.addHolder(duplicate).empty(), "adding a duplicate ID is refused");
+
+    // =====================================================================
+    section("2. Ledger: accounts and minting (Maple St, 1,600 units)");
+    // =====================================================================
+    Ledger book(registry, 1600);
+    check(book.openAccount(aisha) && book.openAccount(omar) && book.openAccount(yusuf)
+          && book.openAccount(lena) && book.openAccount(sam), "accounts open for all five holders");
+    check(!book.openAccount(aisha), "opening the same account twice is refused");
+
+    check(book.mint(aisha, 350), "mint 350 to Aisha");
+    check(book.mint(omar, 100),  "mint 100 to Omar");
+    check(book.mint(yusuf, 300), "mint 300 to Yusuf");
+    check(!book.mint(aisha, 0),        "minting 0 is refused");
+    check(!book.mint("Z9999", 10),     "minting to an account that doesn't exist is refused");
+    check(!book.mint(lena, 900),       "minting past the 1,600 supply cap is refused (750 + 900)");
+    check(book.getbalance(aisha) == 350 && book.getbalance(lena) == 0, "balances are correct after minting");
+    check(book.maxsupply() == 1600,    "maxsupply() getter returns 1600");
+
+    // =====================================================================
+    section("3. CustodyModule: the hold state machine");
+    // =====================================================================
+    CustodyModule custody;
+    int h1 = custody.Hold({aisha, omar, 10, now});
+    int h2 = custody.Hold({aisha, omar, 20, now});
+    check(h1 != 0 && h2 != 0 && h1 != h2, "Hold returns a new ID each time");
+    check(custody.findHold(h1)->status == HoldStatus::Held, "a new hold starts as Held");
+    check(custody.Release(h1),  "Held -> Released works");
+    check(!custody.Cancel(h1),  "Released -> Cancelled is refused");
+    check(custody.Cancel(h2),   "Held -> Cancelled works");
+    check(!custody.Release(h2), "Cancelled -> Released is refused");
+    check(custody.Hold({aisha, omar, 0, now}) == 0, "a hold for 0 tokens is refused");
+
+    // =====================================================================
+    section("4. Each rule on its own (called through a ComplianceRule&)");
+    // =====================================================================
+    const Holder& A = *registry.findHolder(aisha);   // US, verified, unlocked
+    const Holder& O = *registry.findHolder(omar);    // GB, verified, unlocked
+    const Holder& Y = *registry.findHolder(yusuf);   // US, verified, LOCKED 30 days
+    const Holder& L = *registry.findHolder(lena);    // DE
+    const Holder& S = *registry.findHolder(sam);     // NOT verified
+
+    KYCRule kyc;
+    Jurisdiction juris(std::set<std::string>{"US", "GB", "AE"});
+    LockupRule lockup;
+    OwnershipCapRule cap(2500);   // 25% of 1600 = 400
+
+    const ComplianceRule& rKyc = kyc;
+    const ComplianceRule& rJur = juris;
+    const ComplianceRule& rLock = lockup;
+    const ComplianceRule& rCap = cap;
+
+    TransferContext good{A, O, now, 50, 1600, 100};
+    check(rKyc.evaluate(good).passed,   "KYC: both verified -> pass");
+    check(rJur.evaluate(good).passed,   "Jurisdiction: US -> GB -> pass");
+    check(rLock.evaluate(good).passed,  "Lock-Up: sender not locked -> pass");
+    check(rCap.evaluate(good).passed,   "Cap: 100 + 50 = 150 <= 400 -> pass");
+
+    TransferContext toSam{A, S, now, 10, 1600, 0};
+    check(!rKyc.evaluate(toSam).passed, "KYC: unverified receiver -> fail");
+
+    TransferContext toLena{A, L, now, 10, 1600, 0};
+    TransferContext fromLena{L, A, now, 10, 1600, 0};
+    check(!rJur.evaluate(toLena).passed,   "Jurisdiction: receiver in DE -> fail");
+    check(!rJur.evaluate(fromLena).passed, "Jurisdiction: sender in DE -> fail");
+
+    TransferContext fromYusuf{Y, O, now, 20, 1600, 100};
+    TransferContext toYusuf{O, Y, now, 20, 1600, 300};
+    check(!rLock.evaluate(fromYusuf).passed, "Lock-Up: locked sender -> fail");
+    check(rLock.evaluate(toYusuf).passed,    "Lock-Up: locked RECEIVER is allowed -> pass");
+
+    TransferContext over{O, A, now, 100, 1600, 350};
+    TransferContext exactly{O, A, now, 50, 1600, 350};
+    check(!rCap.evaluate(over).passed,   "Cap: 350 + 100 = 450 > 400 -> fail");
+    check(rCap.evaluate(exactly).passed, "Cap: 350 + 50 = 400, exactly at the cap -> pass");
+
+    RuleResult r = rKyc.evaluate(toSam);
+    check(!r.rule.empty() && !r.reason.empty(), "a failed result carries a rule name and a reason");
+
+    // =====================================================================
+    section("5. ComplianceEngine: all four rules together");
+    // =====================================================================
+    ComplianceEngine engine;
+    engine.addRule(std::make_unique<KYCRule>());
+    engine.addRule(std::make_unique<Jurisdiction>(std::set<std::string>{"US", "GB", "AE"}));
+    engine.addRule(std::make_unique<LockupRule>());
+    engine.addRule(std::make_unique<OwnershipCapRule>(2500));
+
+    auto allGood = engine.evaluate(good);
+    check(allGood.size() == 4,          "engine returns 4 results");
+    check(engine.allPassed(allGood),    "allPassed = true when every rule passes");
+
+    auto oneBad = engine.evaluate(toLena);
+    int fails = 0;
+    for (const auto& res : oneBad) if (!res.passed) fails++;
+    check(oneBad.size() == 4 && fails == 1, "one failing rule -> still 4 results, exactly 1 failed (no early stop)");
+    check(!engine.allPassed(oneBad),    "allPassed = false when any rule fails");
+
+    // =====================================================================
+    section("6. TransferCoordinator: the seven-transfer demo");
+    // =====================================================================
+    Audit audit;
+    CustodyModule demoCustody;   // fresh custody so hold IDs start clean
+    TransferCoordinator coord(registry, book, engine, audit, demoCustody);
+
+    // Each transfer: did it return what we expect, and how many audit lines did it add?
+    auto run = [&](int n, const std::string& from, const std::string& to, uint64_t amt,
+                   bool expectOk, size_t expectAuditLines, const std::string& label) {
+        size_t before = audit.getEntries().size();
+        bool ok = coord.submit(from, to, amt);
+        size_t added = audit.getEntries().size() - before;
+        check(ok == expectOk && added == expectAuditLines,
+              "#" + std::to_string(n) + " " + label + "  (returned " + std::to_string(ok)
+              + ", " + std::to_string(added) + " audit lines)");
+    };
+
+    run(1, aisha, omar,    50,  true,  5, "Aisha -> Omar 50: SETTLES (4 rule PASS + SETTLEMENT)");
+    run(2, aisha, "Z9999", 10,  false, 1, "Aisha -> unknown holder: rejected at lookup");
+    run(3, omar,  aisha,   500, false, 1, "Omar -> Aisha 500: rejected, balance only 150");
+    run(4, aisha, sam,     10,  false, 4, "Aisha -> Sam: rejected by KYC");
+    run(5, aisha, lena,    10,  false, 4, "Aisha -> Lena (DE): rejected by Jurisdiction");
+    run(6, yusuf, omar,    20,  false, 4, "Yusuf -> Omar: rejected by Lock-Up");
+    run(7, omar,  aisha,   110, false, 4, "Omar -> Aisha 110: rejected by Ownership Cap (300+110=410)");
+
+    // =====================================================================
+    section("7. Final state");
+    // =====================================================================
+    check(book.getbalance(aisha) == 300, "Aisha: 350 - 50 = 300");
+    check(book.getbalance(omar)  == 150, "Omar: 100 + 50 = 150");
+    check(book.getbalance(yusuf) == 300, "Yusuf unchanged: 300");
+    check(book.getbalance(lena) == 0 && book.getbalance(sam) == 0, "Lena and Sam unchanged: 0");
+
+    uint64_t sum = book.getbalance(aisha) + book.getbalance(omar) + book.getbalance(yusuf)
+                 + book.getbalance(lena)  + book.getbalance(sam);
+    check(sum == 750, "INVARIANT: balances add up to 750 minted (transfers never create tokens)");
+    check(audit.getEntries().size() == 23, "audit log has 23 lines in total (5+1+1+4+4+4+4)");
+
+    // =====================================================================
+    std::cout << "\n=== Audit log ===\n";
+    audit.printALL();
+
+    std::cout << "\n========================================\n";
+    std::cout << "  " << passed << " passed, " << failed << " failed\n";
+    std::cout << (failed == 0 ? "  ALL TESTS PASSED - the floor is done.\n"
+                              : "  Fix the FAIL lines above (marked <-----).\n");
+    std::cout << "========================================\n";
+    
+    
+    
+    std::cout << registry.size() << " ";
+    return failed == 0 ? 0 : 1;
+    
+    
+  
+    
+    
+}

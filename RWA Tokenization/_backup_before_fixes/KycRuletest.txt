@@ -1,0 +1,43 @@
+//
+//  KYCRule.h
+//  RWA Tokenization
+//
+//  Created by Ubaid Khan on 10/22/26.
+//
+
+
+/*int main() {
+    time_t now = time(0);
+    ctime(&now);
+    
+    
+    
+    Holder UK;
+    Holder ND;
+    Holder UD;
+    UK.KYCVerified = true;
+    ND.KYCVerified = false;
+    UD.KYCVerified = true;
+    UK.id = "A0004";
+    ND.id = "A0005";
+    UD.id = "A0006";
+    
+    
+    
+    TransferContext ctx {UK, UD,time(nullptr), 250, 5000, 500};
+    KYCRule kyc;
+    const ComplianceRule& rule = kyc;
+    RuleResult Rule = rule.evaluate(ctx);
+    
+    std::cout << Rule.rule << (Rule.passed ? " Passed " : " Failed ") << Rule.reason << '\n';
+    
+    
+    return 0;
+}
+    
+   
+
+
+
+*/
+
