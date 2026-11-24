@@ -12,6 +12,8 @@
 		C757E56F30A654450028DAE5 /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = C77229F2306A158E0082316E /* libsqlite3.tbd */; };
 		C77229F4306A158E0082316E /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = C77229F2306A158E0082316E /* libsqlite3.tbd */; };
 		C77229F5306A158E0082316E /* libsqlite3.0.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = C77229F3306A158E0082316E /* libsqlite3.0.tbd */; };
+		C791E40C30B61B5B007DD774 /* libsqlite3.0.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = C77229F3306A158E0082316E /* libsqlite3.0.tbd */; };
+		C791E40D30B61B5B007DD774 /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = C77229F2306A158E0082316E /* libsqlite3.tbd */; };
 		C7BA5A7430ACD26900084F21 /* libcurl.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = C7BA5A7330ACD26900084F21 /* libcurl.tbd */; };
 /* End PBXBuildFile section */
 
@@ -34,6 +36,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 1;
 		};
+		C791E3F530B619C2007DD774 /* CopyFiles */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = /usr/share/man/man1/;
+			dstSubfolderSpec = 0;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 1;
+		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -42,6 +53,7 @@
 		C757E55C30A544970028DAE5 /* OpenGL.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = OpenGL.framework; path = System/Library/Frameworks/OpenGL.framework; sourceTree = SDKROOT; };
 		C77229F2306A158E0082316E /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
 		C77229F3306A158E0082316E /* libsqlite3.0.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.0.tbd; path = usr/lib/libsqlite3.0.tbd; sourceTree = SDKROOT; };
+		C791E3F730B619C2007DD774 /* RWA Tests */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "RWA Tests"; sourceTree = BUILT_PRODUCTS_DIR; };
 		C7BA5A7330ACD26900084F21 /* libcurl.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libcurl.tbd; path = usr/lib/libcurl.tbd; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
@@ -63,6 +75,30 @@
 			);
 			target = C757E45F30A52DF00028DAE5 /* RWA GUI */;
 		};
+		C791E3FF30B61A36007DD774 /* Exceptions for "RWA Tokenization" folder in "RWA Tests" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Audit.cpp,
+				ComplianceRuleEngine.cpp,
+				CustodyModule.cpp,
+				Database.cpp,
+				HolderRegistry.cpp,
+				JurisdictionRule.cpp,
+				KYCRule.cpp,
+				Ledger.cpp,
+				LockupRule.cpp,
+				OwnershipCapRule.cpp,
+				TransferCoordinator.cpp,
+			);
+			target = C791E3F630B619C2007DD774 /* RWA Tests */;
+		};
+		C791E40B30B61AB7007DD774 /* Exceptions for "RWA GUI" folder in "RWA Tests" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				OnChainBridge.cpp,
+			);
+			target = C791E3F630B619C2007DD774 /* RWA Tests */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -70,13 +106,22 @@
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
 				C757E56330A6433C0028DAE5 /* Exceptions for "RWA Tokenization" folder in "RWA GUI" target */,
+				C791E3FF30B61A36007DD774 /* Exceptions for "RWA Tokenization" folder in "RWA Tests" target */,
 			);
 			path = "RWA Tokenization";
 			sourceTree = "<group>";
 		};
 		C757E46130A52DF00028DAE5 /* RWA GUI */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				C791E40B30B61AB7007DD774 /* Exceptions for "RWA GUI" folder in "RWA Tests" target */,
+			);
 			path = "RWA GUI";
+			sourceTree = "<group>";
+		};
+		C791E3F830B619C2007DD774 /* RWA Tests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = "RWA Tests";
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -102,6 +147,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C791E3F430B619C2007DD774 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C791E40C30B61B5B007DD774 /* libsqlite3.0.tbd in Frameworks */,
+				C791E40D30B61B5B007DD774 /* libsqlite3.tbd in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -110,6 +164,7 @@
 			children = (
 				C7127A273059F05000EFCB39 /* RWA Tokenization */,
 				C757E46130A52DF00028DAE5 /* RWA GUI */,
+				C791E3F830B619C2007DD774 /* RWA Tests */,
 				C77229EC306A13B70082316E /* Frameworks */,
 				C7127A263059F05000EFCB39 /* Products */,
 			);
@@ -120,6 +175,7 @@
 			children = (
 				C7127A253059F05000EFCB39 /* RWA Tokenization */,
 				C757E46030A52DF00028DAE5 /* RWA GUI */,
+				C791E3F730B619C2007DD774 /* RWA Tests */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -182,6 +238,28 @@
 			productReference = C757E46030A52DF00028DAE5 /* RWA GUI */;
 			productType = "com.apple.product-type.tool";
 		};
+		C791E3F630B619C2007DD774 /* RWA Tests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C791E3FB30B619C2007DD774 /* Build configuration list for PBXNativeTarget "RWA Tests" */;
+			buildPhases = (
+				C791E3F330B619C2007DD774 /* Sources */,
+				C791E3F430B619C2007DD774 /* Frameworks */,
+				C791E3F530B619C2007DD774 /* CopyFiles */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				C791E3F830B619C2007DD774 /* RWA Tests */,
+			);
+			name = "RWA Tests";
+			packageProductDependencies = (
+			);
+			productName = "RWA Tests";
+			productReference = C791E3F730B619C2007DD774 /* RWA Tests */;
+			productType = "com.apple.product-type.tool";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -195,6 +273,9 @@
 						CreatedOnToolsVersion = 26.1;
 					};
 					C757E45F30A52DF00028DAE5 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+					C791E3F630B619C2007DD774 = {
 						CreatedOnToolsVersion = 27.0;
 					};
 				};
@@ -215,6 +296,7 @@
 			targets = (
 				C7127A243059F05000EFCB39 /* RWA Tokenization */,
 				C757E45F30A52DF00028DAE5 /* RWA GUI */,
+				C791E3F630B619C2007DD774 /* RWA Tests */,
 			);
 		};
 /* End PBXProject section */
@@ -228,6 +310,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		C757E45C30A52DF00028DAE5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C791E3F330B619C2007DD774 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -444,6 +533,28 @@
 			};
 			name = Release;
 		};
+		C791E3FC30B619C2007DD774 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = GYT36R8Z4U;
+				ENABLE_HARDENED_RUNTIME = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.6;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		C791E3FD30B619C2007DD774 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = GYT36R8Z4U;
+				ENABLE_HARDENED_RUNTIME = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.6;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -470,6 +581,15 @@
 			buildConfigurations = (
 				C757E46430A52DF00028DAE5 /* Debug */,
 				C757E46530A52DF00028DAE5 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C791E3FB30B619C2007DD774 /* Build configuration list for PBXNativeTarget "RWA Tests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C791E3FC30B619C2007DD774 /* Debug */,
+				C791E3FD30B619C2007DD774 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
