@@ -16,7 +16,7 @@ RuleResult OwnershipCapRule::evaluate(const TransferContext &ctx) const {
     RuleResult Rule;
     Rule.rule = name();
     if ((ctx.receiversBalance + ctx.amount ) > (ctx.maxSupply * capBps_ / 10000)) {
-        Rule.reason = ctx.receiver.id + " Requested tokens exceeds limit ";
+        Rule.reason = ctx.receiver.id + " would go over the ownership cap";
         return Rule;
     }
     Rule.passed = true;

@@ -10,9 +10,9 @@
 #include "HolderRegistry.h"
 #include <set>
 
-class Jurisdiction : public ComplianceRule {
+class JurisdictionRule : public ComplianceRule {
 public:
-    explicit Jurisdiction(std::set<std::string> allowed);
+    explicit JurisdictionRule(std::set<std::string> allowed);
     std::string name() const override;
     RuleResult evaluate( const TransferContext& ctx) const override;
    

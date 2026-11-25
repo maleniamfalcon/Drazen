@@ -1,8 +1,9 @@
+#pragma once
 #include "common.h"
 #include <vector>
 #include <iomanip>
 #include <ctime>
-#pragma once
+
 
 
 //  Audit.h
@@ -10,6 +11,7 @@
 //
 //  Created by Ubaid Khan on 10/7/26.
 //
+
 
 
 struct AuditEntry {
@@ -22,15 +24,20 @@ struct AuditEntry {
     
 };
 
+class Database;
+
 class Audit {
 public:
+    void setDatabase(Database* db) { db_ = db; }
     void record(const std::string& id, const std::string& ruleName, bool passed, const std::string& reason);
-    void printALL() const;
+    void printAll() const;
     const std::vector<AuditEntry>& getEntries() const;
+    void restore(std::vector<AuditEntry> entries) { entries_ = std::move(entries); }
     
     
 private:
     std::vector<AuditEntry> entries_;
+    Database* db_ = nullptr;
 };
 
 

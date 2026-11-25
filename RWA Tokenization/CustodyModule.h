@@ -36,9 +36,9 @@ private:
     int nextID_ = 1;
     
 public:
-    int Hold(const TransferRequest& req);
-    bool Release(int holdID);
-    bool Cancel(int holdID);
+    int hold(const TransferRequest& req);
+    bool release(int holdID);
+    bool cancel(int holdID);
     const CustodyHold* findHold(int holdID) const;
     
 };

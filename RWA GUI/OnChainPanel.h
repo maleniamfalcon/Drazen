@@ -7,6 +7,9 @@
 //
 #pragma once
 #include "OnChainBridge.h"
+#include "HolderRegistry.h"
+#include "Asset.h"
 
-// Call inside a tab:  if (ImGui::BeginTabItem("On-chain")) { drawOnChainSettings(bridge); ImGui::EndTabItem(); }
-void drawOnChainSettings(OnChainBridge& bridge);
+// registry is only read, to count how many holders have a wallet address.
+// asset is the active asset: its token contract is the one transfers move on-chain.
+void drawOnChainSettings(OnChainBridge& bridge, const HolderRegistry& registry, const Asset& asset);

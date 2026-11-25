@@ -50,6 +50,13 @@
             ReferencedContainer = "container:RWA Tokenization.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
+      <EnvironmentVariables>
+         <EnvironmentVariable
+            key = "RWA_DB_PATH"
+            value = "/Users/maleniam_falcon/RWATOK/RWATOKDB"
+            isEnabled = "YES">
+         </EnvironmentVariable>
+      </EnvironmentVariables>
    </LaunchAction>
    <ProfileAction
       buildConfiguration = "Release"

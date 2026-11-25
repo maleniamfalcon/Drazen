@@ -7,15 +7,17 @@
 //
 //  Settings come from environment variables, set in Xcode:
 //  Product > Scheme > Edit Scheme > Run > Arguments > Environment Variables
-//      RWA_RPC_URL        your Alchemy Sepolia URL          (same as SEPOLIA_RPC_URL in .env)
-//      RWA_PRIVATE_KEY    the platform wallet's private key (same as PRIVATE_KEY in .env)
-//      RWA_TOKEN_ADDRESS  0x34EF485575017C9c191aA45D1628A4378855d1F3
-//      RWA_WALLETS_CSV    full path to wallets.csv, e.g. /Users/you/RWATOK/chain/rwa-token/wallets.csv
-//      RWA_CAST           (optional) full path to cast; default ~/.foundry/bin/cast
+//      RWA_RPC_URL                 your Alchemy Sepolia URL (same as SEPOLIA_RPC_URL in .env)
+//      RWA_KEYSTORE_ACCOUNT        the Foundry keystore name, e.g. rwa-platform (cast wallet import)
+//      RWA_KEYSTORE_PASSWORD_FILE  full path to the file holding that keystore's password
+//      RWA_FACTORY_ADDRESS         (optional) the AssetTokenFactory that creates a token per asset
+//      RWA_CAST                    (optional) full path to cast; default ~/.foundry/bin/cast
+//
+//  Holder wallets (holder.wallet) and each asset's token contract (asset.contract_address)
+//  live in the database; the coordinator passes them in.
 //
 #pragma once
 #include <cstdint>
-#include <map>
 #include <mutex>
 #include <string>
 
@@ -24,47 +26,53 @@ struct ChainResult {
     bool ok = false;
     std::string txHash;   // 0x... (66 characters) when ok
     std::string error;    // why it failed, when not ok
+    std::string tokenAddress;   // createAssetToken: the new token's address
 };
 
 class OnChainBridge {
 public:
-    OnChainBridge();                                   // reads the environment variables and wallets.csv
+    OnChainBridge();                                   // reads the environment variables
 
-    bool isConfigured() const;                         // all settings present and wallets loaded
+    bool isConfigured() const;                         // all settings present and cast installed
     std::string setupProblem() const;                  // what's missing, in plain words ("" if nothing)
+
+    // "" if new tokens can be created through the factory, otherwise what's missing.
+    std::string factoryProblem() const;
+
+    // Asks the factory (RWA_FACTORY_ADDRESS) to create a token for a new asset, waits for the
+    // block (about 15 s), then reads the new token's address back. Blocks the calling thread.
+    ChainResult createAssetToken(const std::string& name, const std::string& symbol, uint64_t maxSupply) const;
 
     void setEnabled(bool on) { enabled_ = on; }
     bool enabled() const { return enabled_; }
 
-    std::string walletOf(const std::string& holderId) const;   // "" if the holder has no wallet
-    size_t walletCount() const { return wallets_.size(); }
+    // Moves tokens on Sepolia with the contract's forcedTransfer and waits until the
+    // transaction is in a block (about 12 s). cast first simulates it, so a transfer the
+    // contract would refuse fails right away, before anything is sent.
+    // Blocks the calling thread: the GUI calls it from a background thread.
+    // 'token' is the asset's token contract.
+    ChainResult sendForcedTransfer(const std::string& token, const std::string& fromWallet,
+                                   const std::string& toWallet, uint64_t amount);
 
-    // Moves tokens on Sepolia with the contract's forcedTransfer. Takes 1-3 seconds:
-    // cast first simulates the transaction (so a transfer the contract would refuse
-    // fails right away, before anything is sent), then broadcasts it and returns the hash.
-    // Confirmation then happens in the background (see lastTxStatus()).
-    ChainResult sendForcedTransfer(const std::string& fromId, const std::string& toId, uint64_t amount);
-
-    // Button "Check connection": block number + platform wallet ETH, in the background.
-    void checkConnectionAsync();
+    // Button "Check connection": block number, platform wallet ETH and the token's on-chain
+    // supply ("" token = skip the supply), in the background.
+    void checkConnectionAsync(const std::string& token, const std::string& symbol);
     std::string connectionStatus() const;
 
     // The most recent on-chain transfer, for the panel.
     std::string lastTxHash() const;
-    std::string lastTxStatus() const;                  // "Waiting for confirmation...", "Confirmed in block ...", "Failed ..."
+    std::string lastTxStatus() const;                  // "Waiting for confirmation...", "Confirmed in block ...", "Reverted ..."
 
-    std::string txUrl(const std::string& hash) const;  // Etherscan page for a transaction
-    std::string tokenUrl() const;                      // Etherscan page for the token
-    const std::string& tokenAddress() const { return token_; }
+    std::string txUrl(const std::string& hash) const;     // Etherscan page for a transaction
+    std::string tokenUrl(const std::string& token) const; // Etherscan page for a token contract
 
 private:
     // Runs `cast <args>` and returns everything it printed. 'ok' is false if cast failed.
     std::string runCast(const std::string& args, bool& ok) const;
-    void loadWallets(const std::string& path);
-    void watchReceiptAsync(const std::string& hash);   // background: wait until the tx is mined
+    std::string signerArgs() const;                    // " --account ... --password-file ..." for cast
+    void setLastTx(const std::string& hash, const std::string& status);   // thread-safe
 
-    std::string rpc_, key_, token_, cast_, walletsPath_;
-    std::map<std::string, std::string> wallets_;       // holder ID -> wallet address
+    std::string rpc_, account_, passwordFile_, cast_, factory_;
     bool enabled_ = false;
 
     mutable std::mutex mutex_;                         // guards the three fields below (background threads write them)

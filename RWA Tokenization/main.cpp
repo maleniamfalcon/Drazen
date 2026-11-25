@@ -72,7 +72,7 @@ int main() {
     each holder: ID, name, balance, and % ownership (balance × 100 ÷ 1600)
     total minted vs 1,600, and confirm the invariant
     settled vs rejected counts
-    audit.printALL()
+    audit.printAll()
 
     That summary is also the start of your reporting system, which your professor asked for.
 

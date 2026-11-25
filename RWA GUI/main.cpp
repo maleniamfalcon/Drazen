@@ -8,6 +8,7 @@
 // - Introduction, links and more at the top of imgui.cpp
 
 #include "simulation.h"
+#include "Database.h"
 #include "common.h"
 #include "Holder.h"
 #include "HolderRegistry.h"
@@ -135,8 +136,9 @@ int main(int, char**)
     //IM_ASSERT(font != nullptr);
 
     // Our state
-    ImVec4 clear_color = ImVec4(0.027f, 0.043f, 0.141f, 1.00f);   // Midnight Blue
-    int    page        = 0;                                         // nav bar: 0 Holders .. 4 Reports
+    ImVec4 clear_color = ImVec4(0.071f, 0.078f, 0.094f, 1.00f);   // #121418, same as the page background
+    int    page        = 0;                                         // nav bar: 0 Holders .. 6 Assets
+    int    activeAsset = 0;                                         // position in assets.assets()
 
     // Main loop
 #ifdef __EMSCRIPTEN__
@@ -147,24 +149,44 @@ int main(int, char**)
 #else
     
     HolderRegistry   registry;
-    Ledger           book(registry, 1600);
+    AssetBook        assets(registry);    // every asset, each with its own ledger
     Audit            audit;
     CustodyModule    custody;
     ComplianceEngine engine;
     Database         Data;
     Notifier         notifier;
     engine.addRule(std::make_unique<KYCRule>());
-    engine.addRule(std::make_unique<Jurisdiction>(Data.loadAllowedJurisdictions()));
+    engine.addRule(std::make_unique<JurisdictionRule>(Data.loadAllowedJurisdictions()));
     engine.addRule(std::make_unique<LockupRule>());
     engine.addRule(std::make_unique<OwnershipCapRule>(2500));
-    TransferCoordinator coord(registry, book, engine, audit, custody);
+
+    // Restore every saved holder so the GUI starts where it left off.
+    int loadedHolders = Data.loadAllHoldersFromDb(registry);
+    if (loadedHolders < 0) fprintf(stderr, "Warning: could not load holders from the database\n");
+
+    // Then every asset: add() opens an account for each holder, then the saved balances and
+    // history come back. AFTER the balances: restoring them adds placeholder "MINT" lines
+    // that restoreHistory replaces.
+    for (const Asset& a : Data.loadAssets()) {
+        if (!assets.add(a)) { fprintf(stderr, "Warning: could not load asset %s\n", a.id.c_str()); continue; }
+        Ledger& ledger = *assets.ledger(a.id);
+        if (Data.loadHoldings(a.id, ledger) < 0) fprintf(stderr, "Warning: could not load %s balances\n", a.id.c_str());
+        ledger.restoreHistory(Data.loadHistory(a.id));
+    }
+    if (assets.empty()) {
+        // Database unreachable: keep the GUI usable with an in-memory asset (nothing is saved).
+        fprintf(stderr, "Warning: no assets loaded from the database - using an unsaved placeholder\n");
+        assets.add(Asset{"MAPLE1427", "1427 Maple St, Tulsa OK", "MAPLE", AssetType::Property, 1600, 5000, ""});
+    }
+
+    TransferCoordinator coord(registry, *assets.ledger(assets.assets()[0].id), engine, audit, custody);
     OnChainBridge bridge;
     coord.setBridge(&bridge);
-    
-    
-    // Restore every saved holder (and their balance) so the GUI starts where it left off.
-    int loadedHolders = Data.loadAllHoldersFromDb(registry, book);
-    if (loadedHolders < 0) fprintf(stderr, "Warning: could not load holders from the database\n");
+    coord.setDatabase(&Data);             // settled transfers are saved by the coordinator, not the tab
+
+    // Restore the saved audit log, then save every new entry from here on.
+    audit.restore(Data.loadAudit());      // yesterday's log back on screen
+    audit.setDatabase(&Data);             // from now on, every entry is saved too
 
     // Load the country list once; the Holders tab's dropdown reads from it every frame.
     std::vector<JurisdictionInfo> countries = Data.loadAllJurisdictions();
@@ -208,20 +230,26 @@ int main(int, char**)
         ImGui::BeginChild("content", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding);
         ImGui::PopStyleVar();
 
-        drawPageHeader(page);
-        drawStatusStrip(registry, book, audit);
-        drawNavBar(page);
+        // The active asset for this frame. A copy, because the Assets page may add an asset
+        // (growing the list) while this frame is drawn. Its ledger pointer never moves.
+        if (activeAsset < 0 || activeAsset >= static_cast<int>(assets.assets().size())) activeAsset = 0;
+        const Asset asset = assets.assets()[activeAsset];
+        Ledger& book = *assets.ledger(asset.id);
+        coord.setActiveAsset(asset, book);
+
+        drawPageHeader(page, asset);
+        drawStatusStrip(registry, book, asset, audit);
+        drawNavBar(page, assets, activeAsset);
 
 
         switch (page) {
-            case 0: drawHoldersTab(registry, book, Data, countries, notifier);     break;
-            case 1: drawMintTab(registry, book, Data);                             break;
-            case 2: drawTransferTab(registry, book, coord, audit, Data, notifier); break;
-            case 3: drawAuditTab(audit);                         break;
-            case 4: drawReportsTab(registry, book, audit);       break;
-            case 5: drawOnChainSettings(bridge);
-                break;
-           // case 5SelectAsset; break;
+            case 0: drawHoldersTab(registry, assets, book, asset, Data, countries, notifier); break;
+            case 1: drawMintTab(registry, book, asset, Data);                                 break;
+            case 2: drawTransferTab(registry, book, asset, coord, audit, notifier);           break;
+            case 3: drawAuditTab(audit);                                                      break;
+            case 4: drawReportsTab(registry, book, asset, audit);                             break;
+            case 5: drawOnChainSettings(bridge, registry, asset);                             break;
+            case 6: drawAssetsTab(assets, activeAsset, Data, bridge);                         break;
         }
         
         

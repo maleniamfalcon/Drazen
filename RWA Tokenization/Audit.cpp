@@ -1,5 +1,6 @@
 #include "common.h"
 #include "Audit.h"
+#include "Database.h"
 //  Audit.cpp
 //  RWA Tokenization
 //
@@ -17,10 +18,12 @@
     Entry.timestamp = (std::time(nullptr));
     
     entries_.push_back(Entry);
+    if (db_ && !db_->insertAudit(Entry))          // also saved, when a database is set
+        std::cerr << "Audit entry NOT saved to the database\n";
 }
 
     
-void Audit::printALL() const {
+void Audit::printAll() const {
     for(const auto& e : entries_) {
         std::cout << std::put_time(std::localtime(&e.timestamp) ,"%Y-%m-%d %H:%M:%S") << " " << e.id << " " << e.event << " " <<  (e.passed ? "Passed" : "Failed") << " " << e.reason << '\n';
     }

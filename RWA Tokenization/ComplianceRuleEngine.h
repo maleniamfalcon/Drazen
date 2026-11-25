@@ -14,10 +14,10 @@
 class ComplianceEngine {
 public:
     void addRule(std::unique_ptr<ComplianceRule> ruled);
-    
-    std::vector<RuleResult> evaluate(const TransferContext& ctx) const;
-    bool allPassed(const std::vector<RuleResult>& results) const;
-    
+
+    // Runs every rule and returns all their results; report.approved() is true if all passed.
+    ComplianceReport evaluate(const TransferContext& ctx) const;
+
 private:
     std::vector<std::unique_ptr<ComplianceRule>> rules_;
 

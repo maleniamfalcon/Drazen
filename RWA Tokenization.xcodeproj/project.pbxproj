@@ -99,6 +99,13 @@
 			);
 			target = C791E3F630B619C2007DD774 /* RWA Tests */;
 		};
+		C791E40F30B624AB007DD774 /* Exceptions for "RWA GUI" folder in "RWA Tokenization" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				OnChainBridge.cpp,
+			);
+			target = C7127A243059F05000EFCB39 /* RWA Tokenization */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -114,6 +121,7 @@
 		C757E46130A52DF00028DAE5 /* RWA GUI */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
+				C791E40F30B624AB007DD774 /* Exceptions for "RWA GUI" folder in "RWA Tokenization" target */,
 				C791E40B30B61AB7007DD774 /* Exceptions for "RWA GUI" folder in "RWA Tests" target */,
 			);
 			path = "RWA GUI";

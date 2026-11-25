@@ -119,7 +119,7 @@ void runSimulation() {
     CustodyModule    custody;
     ComplianceEngine engine;
     engine.addRule(std::make_unique<KYCRule>());
-    engine.addRule(std::make_unique<Jurisdiction>(allowedJurisdictions));
+    engine.addRule(std::make_unique<JurisdictionRule>(allowedJurisdictions));
     engine.addRule(std::make_unique<LockupRule>());
     engine.addRule(std::make_unique<OwnershipCapRule>(2500));
     TransferCoordinator coord(registry, book, engine, audit, custody);
@@ -221,7 +221,7 @@ void runSimulation() {
     std::cout << "\n--- 4. Cap table after trading ---\n";
     uint64_t sum = 0;
     for (size_t i = 0; i < ids.size(); i++) {
-        uint64_t bal = book.getbalance(ids[i]);
+        uint64_t bal = book.getBalance(ids[i]);
         sum += bal;
         if (bal == 0) continue;
         std::cout << "  " << ids[i] << "  " << std::left << std::setw(16) << investors[i].name << std::right
@@ -239,5 +239,5 @@ void runSimulation() {
     std::cout << "  Audit log:  " << audit.getEntries().size() << " entries\n";
 
     std::cout << "\n--- Audit log ---\n";
-    audit.printALL();
+    audit.printAll();
 }

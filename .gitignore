@@ -11,3 +11,7 @@ xcuserdata/
 
 # macOS
 .DS_Store
+imgui_backup/
+
+# The GUI scheme holds secrets (RPC key, Gmail app password) in its environment variables
+RWA Tokenization.xcodeproj/xcshareddata/xcschemes/RWA GUI.xcscheme

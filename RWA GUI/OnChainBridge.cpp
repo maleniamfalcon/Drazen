@@ -6,12 +6,15 @@
 //  with popen() (which starts a program and lets us read what it prints), and check
 //  the output. No extra C++ libraries are needed.
 //
-//  Note on the private key: it's handed to cast on the command line, which is fine for
-//  a test network on your own Mac. A real platform keeps keys in a hardware security
+//  Note on the signing key: cast reads it from an encrypted Foundry keystore, so the raw
+//  key never appears on a command line. A real platform keeps keys in a hardware security
 //  module or an MPC custody service (Fireblocks, for example) and never in an app.
 //
 #include "OnChainBridge.h"
+#include <algorithm>
 #include <array>
+#include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -19,6 +22,31 @@
 #include <thread>
 
 namespace {
+
+// A wallet address is "0x" followed by 40 hex characters.
+bool looksLikeAddress(const std::string& s) {
+    if (s.size() != 42 || s[0] != '0' || (s[1] != 'x' && s[1] != 'X')) return false;
+    return std::all_of(s.begin() + 2, s.end(), [](unsigned char c) { return std::isxdigit(c); });
+}
+
+// 0x000...000 is the chain's "nothing here" address, never a real token or wallet.
+bool isZeroAddress(const std::string& s) {
+    return s.size() > 2 && std::all_of(s.begin() + 2, s.end(), [](char c) { return c == '0'; });
+}
+
+// Pulls "status" and "blockNumber" out of `cast receipt` output.
+void parseReceipt(const std::string& out, std::string& status, std::string& block) {
+    std::istringstream lines(out);
+    std::string line;
+    status = block = "?";
+    while (std::getline(lines, line)) {
+        std::istringstream words(line);
+        std::string key, value;
+        words >> key >> value;
+        if (key == "blockNumber") block = value;
+        if (key == "status")      status = value;
+    }
+}
 
 std::string env(const char* name) {
     const char* v = std::getenv(name);
@@ -58,34 +86,21 @@ std::string shortError(const std::string& out) {
 } // namespace
 
 OnChainBridge::OnChainBridge() {
-    rpc_         = env("RWA_RPC_URL");
-    key_         = env("RWA_PRIVATE_KEY");
-    token_       = env("RWA_TOKEN_ADDRESS");
-    walletsPath_ = env("RWA_WALLETS_CSV");
+    rpc_          = env("RWA_RPC_URL");
+    account_      = env("RWA_KEYSTORE_ACCOUNT");          // e.g. rwa-platform
+    passwordFile_ = env("RWA_KEYSTORE_PASSWORD_FILE");    // e.g. ~/.foundry/rwa-platform.pass
+    factory_      = env("RWA_FACTORY_ADDRESS");           // deployed once; creates a token per asset
     cast_        = env("RWA_CAST");
     if (cast_.empty()) cast_ = env("HOME") + "/.foundry/bin/cast";   // where foundryup installs it
-    if (!walletsPath_.empty()) loadWallets(walletsPath_);
-}
-
-void OnChainBridge::loadWallets(const std::string& path) {
-    std::ifstream file(path);
-    std::string line;
-    std::getline(file, line);                          // skip the header: id,name,wallet
-    while (std::getline(file, line)) {
-        // id,name,wallet  -> first field and last field
-        size_t first = line.find(',');
-        size_t last  = line.rfind(',');
-        if (first == std::string::npos || last == first) continue;
-        wallets_[trim(line.substr(0, first))] = trim(line.substr(last + 1));
-    }
+    // cast reads ETH_RPC_URL itself, and child processes inherit our environment,
+    // so the Alchemy key never appears on a command line.
+    if (!rpc_.empty()) setenv("ETH_RPC_URL", rpc_.c_str(), 1);
 }
 
 std::string OnChainBridge::setupProblem() const {
-    if (rpc_.empty())     return "RWA_RPC_URL is not set.";
-    if (key_.empty())     return "RWA_PRIVATE_KEY is not set.";
-    if (token_.empty())   return "RWA_TOKEN_ADDRESS is not set.";
-    if (walletsPath_.empty()) return "RWA_WALLETS_CSV is not set.";
-    if (wallets_.empty()) return "No wallets loaded from " + walletsPath_ + " (check the path).";
+    if (rpc_.empty())          return "RWA_RPC_URL is not set.";
+    if (account_.empty())      return "RWA_KEYSTORE_ACCOUNT is not set.";
+    if (passwordFile_.empty()) return "RWA_KEYSTORE_PASSWORD_FILE is not set.";
     std::ifstream castFile(cast_);
     if (!castFile.good()) return "cast not found at " + cast_ + " (set RWA_CAST to its full path).";
     return "";
@@ -93,9 +108,54 @@ std::string OnChainBridge::setupProblem() const {
 
 bool OnChainBridge::isConfigured() const { return setupProblem().empty(); }
 
-std::string OnChainBridge::walletOf(const std::string& holderId) const {
-    auto it = wallets_.find(holderId);
-    return it == wallets_.end() ? "" : it->second;
+// The raw key never appears in a command line, so `ps` can't show it.
+std::string OnChainBridge::signerArgs() const {
+    return " --account " + q(account_) + " --password-file " + q(passwordFile_);
+}
+
+std::string OnChainBridge::factoryProblem() const {
+    if (!isConfigured()) return setupProblem();
+    if (factory_.empty()) return "RWA_FACTORY_ADDRESS is not set (deploy the factory first).";
+    if (!looksLikeAddress(factory_)) return "RWA_FACTORY_ADDRESS is not a valid address.";
+    return "";
+}
+
+ChainResult OnChainBridge::createAssetToken(const std::string& name, const std::string& symbol,
+                                            uint64_t maxSupply) const {
+    ChainResult result;
+    result.error = factoryProblem();
+    if (!result.error.empty()) return result;
+
+    // 1. Create the token. Without --async, cast send waits for the block and prints the receipt.
+    std::string args = "send " + q(factory_) + " " + q("createAssetToken(string,string,uint256)") + " " +
+                       q(name) + " " + q(symbol) + " " + std::to_string(maxSupply) + signerArgs();
+    bool ok = false;
+    std::string out = runCast(args, ok);
+    std::string status, block;
+    parseReceipt(out, status, block);
+    if (!ok || status != "1") {
+        result.error = ok ? "Reverted on-chain (status " + status + ")" : shortError(out);
+        return result;
+    }
+
+    // 2. Ask the factory which address it gave this symbol. The RPC provider spreads requests over
+    //    several servers, and one that hasn't seen the new block yet answers 0x000...000
+    //    ("no token"). So keep asking, every 2 seconds for up to 20 seconds, until it's real.
+    std::string address;
+    for (int attempt = 0; attempt < 10; attempt++) {
+        address = trim(runCast("call " + q(factory_) + " " + q("tokenOf(string)(address)") + " " + q(symbol), ok));
+        if (ok && looksLikeAddress(address) && !isZeroAddress(address)) break;
+        std::this_thread::sleep_for(std::chrono::seconds(2));
+    }
+    if (!ok || !looksLikeAddress(address) || isZeroAddress(address)) {
+        result.error = "Token created in block " + block + ", but its address couldn't be read yet. "
+                       "Run: cast call " + factory_ + " \"tokenOf(string)(address)\" " + symbol +
+                       " - then add the asset with that contract.";
+        return result;
+    }
+    result.ok = true;
+    result.tokenAddress = address;
+    return result;
 }
 
 std::string OnChainBridge::runCast(const std::string& args, bool& ok) const {
@@ -110,19 +170,23 @@ std::string OnChainBridge::runCast(const std::string& args, bool& ok) const {
     return output;
 }
 
-ChainResult OnChainBridge::sendForcedTransfer(const std::string& fromId, const std::string& toId, uint64_t amount) {
+ChainResult OnChainBridge::sendForcedTransfer(const std::string& token, const std::string& fromWallet,
+                                              const std::string& toWallet, uint64_t amount) {
     ChainResult result;
     if (!isConfigured()) { result.error = setupProblem(); return result; }
+    if (!looksLikeAddress(token) || isZeroAddress(token)) {
+        result.error = "Invalid token contract address (expected 0x followed by 40 hex characters)";
+        return result;
+    }
+    if (!looksLikeAddress(fromWallet) || !looksLikeAddress(toWallet)) {
+        result.error = "Invalid wallet address (expected 0x followed by 40 hex characters)";
+        return result;
+    }
 
-    std::string fromWallet = walletOf(fromId);
-    std::string toWallet   = walletOf(toId);
-    if (fromWallet.empty()) { result.error = fromId + " has no wallet in wallets.csv"; return result; }
-    if (toWallet.empty())   { result.error = toId + " has no wallet in wallets.csv";   return result; }
-
-    // cast send --async: simulate, sign, broadcast, print the hash, don't wait for mining.
-    std::string args = "send " + q(token_) + " " + q("forcedTransfer(address,address,uint256)") + " " +
+    // cast send --async prints the hash right away; cast receipt below waits for the block.
+    std::string args = "send " + q(token) + " " + q("forcedTransfer(address,address,uint256)") + " " +
                        q(fromWallet) + " " + q(toWallet) + " " + std::to_string(amount) +
-                       " --async --rpc-url " + q(rpc_) + " --private-key " + q(key_);
+                       " --async" + signerArgs();
     bool ok = false;
     std::string out = trim(runCast(args, ok));
 
@@ -132,64 +196,47 @@ ChainResult OnChainBridge::sendForcedTransfer(const std::string& fromId, const s
         result.error = shortError(out);
         return result;
     }
-    result.ok = true;
     result.txHash = lastLine;
-    watchReceiptAsync(result.txHash);
+    setLastTx(result.txHash, "Waiting for confirmation...");
+
+    // `cast receipt` blocks until the transaction is in a block (about 12 s on Sepolia).
+    std::string receipt = runCast("receipt " + q(result.txHash), ok);
+    std::string status, block;
+    parseReceipt(receipt, status, block);
+    result.ok = ok && status == "1";
+    if (!ok)                result.error = "Could not confirm: " + shortError(receipt);
+    else if (status != "1") result.error = "Reverted on-chain (status " + status + ")";
+    setLastTx(result.txHash, result.ok ? "Confirmed in block " + block : result.error);
     return result;
 }
 
-void OnChainBridge::watchReceiptAsync(const std::string& hash) {
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        lastHash_   = hash;
-        lastStatus_ = "Waiting for confirmation...";
-    }
-    // Background thread: `cast receipt` waits until the transaction is in a block.
-    // The bridge is created once in main() and lives until the app quits.
-    std::thread([this, hash]() {
-        bool ok = false;
-        std::string out = runCast("receipt " + q(hash) + " --rpc-url " + q(rpc_), ok);
-        std::string status;
-        if (!ok) {
-            status = "Could not confirm: " + shortError(out);
-        } else {
-            // Pull "status" and "blockNumber" out of cast's receipt printout.
-            std::istringstream lines(out);
-            std::string line, block = "?", success = "?";
-            while (std::getline(lines, line)) {
-                std::istringstream words(line);
-                std::string key, value;
-                words >> key >> value;
-                if (key == "blockNumber") block = value;
-                if (key == "status")      success = value;
-            }
-            status = (success == "1") ? "Confirmed in block " + block
-                                      : "Failed on-chain (status " + success + ")";
-        }
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (lastHash_ == hash) lastStatus_ = status;   // ignore if a newer tx replaced it
-    }).detach();
+void OnChainBridge::setLastTx(const std::string& hash, const std::string& status) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    lastHash_   = hash;
+    lastStatus_ = status;
 }
 
-void OnChainBridge::checkConnectionAsync() {
+void OnChainBridge::checkConnectionAsync(const std::string& token, const std::string& symbol) {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         connection_ = "Checking...";
     }
-    std::thread([this]() {
+    // token and symbol are copied into the thread: the caller's strings may change meanwhile.
+    std::thread([this, token, symbol]() {
         std::string message;
         bool ok = false;
-        std::string block = trim(runCast("block-number --rpc-url " + q(rpc_), ok));
+        std::string block = trim(runCast("block-number", ok));
         if (!ok) {
             message = "Cannot reach Sepolia: " + shortError(block);
         } else {
-            std::string platform = trim(runCast("wallet address --private-key " + q(key_), ok));
-            std::string eth = ok ? trim(runCast("balance " + q(platform) + " --ether --rpc-url " + q(rpc_), ok)) : "";
-            std::string supply = trim(runCast("call " + q(token_) + " " + q("totalSupply()(uint256)") +
-                                              " --rpc-url " + q(rpc_), ok));
+            std::string platform = trim(runCast("wallet address" + signerArgs(), ok));
+            std::string eth = ok ? trim(runCast("balance " + q(platform) + " --ether", ok)) : "";
             message = "Connected to Sepolia, block " + block +
-                      "\nPlatform wallet " + platform + ": " + eth.substr(0, 8) + " ETH" +
-                      "\nMAPLE supply on-chain: " + supply + " / 1600";
+                      "\nPlatform wallet " + platform + ": " + eth.substr(0, 8) + " ETH";
+            if (!token.empty()) {
+                std::string supply = trim(runCast("call " + q(token) + " " + q("totalSupply()(uint256)"), ok));
+                message += "\n" + symbol + " supply on-chain: " + (ok ? supply : shortError(supply));
+            }
         }
         std::lock_guard<std::mutex> lock(mutex_);
         connection_ = message;
@@ -203,6 +250,6 @@ std::string OnChainBridge::lastTxStatus() const     { std::lock_guard<std::mutex
 std::string OnChainBridge::txUrl(const std::string& hash) const {
     return "https://sepolia.etherscan.io/tx/" + hash;
 }
-std::string OnChainBridge::tokenUrl() const {
-    return "https://sepolia.etherscan.io/token/" + token_;
+std::string OnChainBridge::tokenUrl(const std::string& token) const {
+    return "https://sepolia.etherscan.io/token/" + token;
 }

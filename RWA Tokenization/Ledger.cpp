@@ -1,7 +1,7 @@
 #include "Ledger.h"
 #include <iostream>
 
-// Complete 
+// Complete
 // Constructor: store the reference to the registry.
 // References must be set in the initializer list (after the colon), not in the body.
 
@@ -21,31 +21,25 @@ bool Ledger::openAccount(const std::string& holderID) {
     return result.second; // false if the account already existed
 }
 
+bool Ledger::canMint(const std::string& holderID, uint64_t amount) const {
+    if (!registry_.contains(holderID)) return false;              // never mint to an unregistered ID
+    if (balances_.count(holderID) == 0) return false;              // no account opened
+    if (amount == 0) return false;
+    return amount <= maxsupply_ - totalsupplyminted_;              // stays within the max supply
+}
 
 bool Ledger::mint(const std::string& holderID, uint64_t amount) {
-    if (!registry_.contains(holderID)) { // never mint to an unregistered ID
-        std::cout << "mint rejected: " << holderID << " is not a registered holder\n";
+    if (!canMint(holderID, amount)) {
         return false;
     }
-    auto it = balances_.find(holderID);
-    if(it == balances_.end()) {
-        return false;
-    }
-    if (amount == 0) {
-        return false;
-    }
-    if (amount > maxsupply_ - totalsupplyminted_) {
-        return false;
-    }
-
-    it->second += amount;
+    balances_[holderID] += amount;
     totalsupplyminted_ += amount;
     history_.push_back({std::string("MINT") ,holderID,amount, std::time(nullptr)});
 
     return true;
 }
 
-uint64_t Ledger::getbalance(const std::string& holderID) const {  // enter user id, checks id in balnces map, if found it returns the balnc
+uint64_t Ledger::getBalance(const std::string& holderID) const {  // enter user id, checks id in balnces map, if found it returns the balnc
     auto it = balances_.find(holderID);
     if(it != balances_.end()) { // find and end work together, end means that its notatthe end, and that it was found. like saying if not not found aka if found.
         return it->second; // if found return the amount attached to that ID
@@ -53,38 +47,26 @@ uint64_t Ledger::getbalance(const std::string& holderID) const {  // enter user 
 
     return 0;
 }
+
+bool Ledger::canTransfer(const std::string& from, const std::string& to, uint64_t amount) const {
+    if (from == to || amount == 0) return false;
+    if (!registry_.contains(from) || !registry_.contains(to)) return false;   // both sides must be registered
+    auto it = balances_.find(from);
+    if (it == balances_.end() || it->second < amount) return false;   // no account, or not enough tokens
+    return balances_.count(to) > 0;                                   // receiver must have an account
+}
+
 // transfers a balnce from A to B
- bool Ledger::transfer(const std::string& from,const std::string& to, uint64_t amount) {
-     if(from == to) {
-         return false;
-     }
-     if(amount == 0) { // if the amount is zero return false
-         return false;
-     }
-     // both sides of the transfer must be registered holders
-     if (!registry_.contains(from) || !registry_.contains(to)) {
-         std::cout << "transfer rejected: " << from << " -> " << to << " (unregistered holder)\n";
-         return false;
-     }
-
-     auto it = balances_.find(from);  // if the sender is not found return false
-     if(it == balances_.end()) {
-         return false;
-     }
-     else if (it->second < amount) { // if the user has less than the amount they will be rejected
-         return false;
-     }
-     auto at = balances_.find(to);
-     if (at == balances_.end()) {
-         return false;
-     } // if the receiver is not in the system then return false
-     // update their balance
-     it->second -= amount; // subtract the amount from the senders balance
-     at->second += amount; // add the amount to Receivers balance;
-     history_.push_back({from,to,amount, std::time(nullptr)}); // save the transfer in the history vector
-
-     return true;
+bool Ledger::transfer(const std::string& from,const std::string& to, uint64_t amount) {
+    if (!canTransfer(from, to, amount)) {
+        return false;
     }
+    balances_[from] -= amount; // subtract the amount from the senders balance
+    balances_[to] += amount; // add the amount to Receivers balance;
+    history_.push_back({from,to,amount, std::time(nullptr)}); // save the transfer in the history vector
+
+    return true;
+}
 
 void Ledger::printHistory(const std::string &holderID) const {
     auto it = balances_.find(holderID);

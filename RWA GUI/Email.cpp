@@ -56,7 +56,7 @@ Notifier::Notifier() {
     to_ = from_;                                 // default: email yourself
     enabled_ = isConfigured();                   // receipts on by default once Gmail is set up
     if (!isConfigured())
-        status_ = "Error: Email Not Registed";
+        status_ = "Error: Email not registered";
     else if (password_.size() != 16)             // 16 letters
         status_ = "Error: Incorrect password";
     else
@@ -73,7 +73,11 @@ bool Notifier::sendNow(const std::string& subject, const std::string& body, std:
 
 bool Notifier::sendTo(const std::string& to, const std::string& subject, const std::string& body, std::string& error) const {
     if (!isConfigured()) { error = "Error: Try Again"; return false; }
+    
     if (to.empty())      { error = "No recipient address.";                  return false; }
+    // A line break in a header would let someone add their own headers (e.g. a hidden Bcc).
+        auto hasLineBreak = [](const std::string& s) { return s.find_first_of("\r\n") != std::string::npos; };
+        if (hasLineBreak(to) || hasLineBreak(subject)) { error = "Address or subject contains a line break."; return false; }
 
     // The message: headers, a blank line, then the body. Email lines end with \r\n.
     Upload up;

@@ -6,7 +6,7 @@
 //
 
 //complete 
-int CustodyModule::Hold(const TransferRequest& req) {
+int CustodyModule::hold(const TransferRequest& req) {
     if (req.amount == 0) { //if the amount is 0 return 0
         return 0;
     }
@@ -25,7 +25,7 @@ int CustodyModule::Hold(const TransferRequest& req) {
 }
 
 
-bool CustodyModule::Release(int holdID) {
+bool CustodyModule::release(int holdID) {
     auto it = holds_.find(holdID);
         if (it == holds_.end()){
             return false;
@@ -36,7 +36,7 @@ bool CustodyModule::Release(int holdID) {
     return true;
 }
 
-bool CustodyModule::Cancel(int holdID) {
+bool CustodyModule::cancel(int holdID) {
     auto it = holds_.find(holdID);
         if (it == holds_.end()){
             return false;

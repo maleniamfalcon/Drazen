@@ -9,8 +9,7 @@
 
 std::string KYCRule::name() const {
     return "KYC Rule";
-};
-
+}
 RuleResult KYCRule::evaluate(const TransferContext& ctx) const {
     RuleResult Rule;
     Rule.rule = name();
@@ -25,7 +24,7 @@ RuleResult KYCRule::evaluate(const TransferContext& ctx) const {
     }
     
     Rule.passed = true;
-    Rule.reason =  " Both parties verified";
+    Rule.reason = "Both parties verified";
     return Rule;
     
-};
+}
