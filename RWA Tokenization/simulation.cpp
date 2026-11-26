@@ -4,43 +4,25 @@
 //
 //  Created by Ubaid Khan on 11/11/26.
 //
-
-//
-//  simulation.cpp
-//  RWA Tokenization
-//
-//  Created by Ubaid Khan on 11/11/26.
-//
-
-//
-//  simulation.h
-//  RWA Tokenization
-//
-//  Created by Ubaid Khan on 11/11/26.
-//
-
-//
-//  Simulation.cpp
-//  RWA Tokenization
-//
 //  1427 Maple St, Tulsa OK — $80,000 property, 1,600 tokens at $50 each.
 //  Steps: register investors -> convert dollars to tokens and mint ->
 //         run a batch of transfers through the coordinator -> print a summary.
 //
+
 #include "simulation.h"
 #include "common.h"
+#include "Audit.h"
+#include "ComplianceRuleEngine.h"
+#include "CustodyModule.h"
+#include "Database.h"
 #include "Holder.h"
 #include "HolderRegistry.h"
-#include "Ledger.h"
-#include "Audit.h"
-#include "CustodyModule.h"
-#include "KYCRule.h"
 #include "JurisdictionRule.h"
+#include "KYCRule.h"
+#include "Ledger.h"
 #include "LockupRule.h"
 #include "OwnershipCapRule.h"
-#include "ComplianceRuleEngine.h"
 #include "TransferCoordinator.h"
-#include "Database.h"
 
 namespace {
 

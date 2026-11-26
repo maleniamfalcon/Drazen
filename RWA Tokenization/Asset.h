@@ -8,13 +8,11 @@
 //
 //  Header-only (everything is inline), so no target needs an extra .cpp file.
 //
+
 #pragma once
 #include "common.h"
 #include "HolderRegistry.h"
 #include "Ledger.h"
-#include <map>
-#include <string>
-#include <vector>
 
 enum class AssetType { Property, Commodity, Art, Bond, Other };
 

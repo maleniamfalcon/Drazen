@@ -13,6 +13,7 @@
 //    main.cpp creates it once, before the loop, and passes it in by reference.
 //
 #include "GuiTabs.h"
+#include "Whitelist.h"
 #include "imgui.h"
 #include <algorithm>
 #include <cctype>
@@ -59,6 +60,7 @@ const int         PAGE_COUNT   = 7;
 // ---------------------------------------------------------------------------
 // Rules shared by every asset. Supply and price come from the active Asset.
 // ---------------------------------------------------------------------------
+
 const uint64_t CAP_BPS         = 2500;   // 25% ownership cap (same as OwnershipCapRule in main.cpp)
 const long     SECONDS_PER_DAY = 86400;
 
@@ -67,8 +69,8 @@ const ImGuiTableFlags TABLE_FLAGS = ImGuiTableFlags_RowBg | ImGuiTableFlags_Bord
                                     ImGuiTableFlags_PadOuterX;
 
 // ---------------------------------------------------------------------------
-// AuditEntry field names — the ONLY place this file touches them.
-// If your AuditEntry uses other names, change them here and nothing else.
+// AuditEntry field names — the ONLY place this file touches them,
+// so renaming a field means changing it here and nothing else.
 // ---------------------------------------------------------------------------
 const std::string& entryHolder(const AuditEntry& e) { return e.id; }
 const std::string& entryEvent (const AuditEntry& e) { return e.event; }
@@ -76,10 +78,10 @@ bool               entryPassed(const AuditEntry& e) { return e.passed; }
 const std::string& entryReason(const AuditEntry& e) { return e.reason; }
 std::time_t        entryTime  (const AuditEntry& e) { return e.timestamp; }
 
-
 // ---------------------------------------------------------------------------
 // Counters the Transfer tab adds to, and the status strip and Reports read.
 // ---------------------------------------------------------------------------
+
 int g_settled  = 0;
 int g_rejected = 0;
 
@@ -103,7 +105,6 @@ std::string ownershipPercent(uint64_t balance, uint64_t maxSupply) {
     out << bps / 100 << "." << std::setw(2) << std::setfill('0') << bps % 100 << "%";
     return out.str();
 }
-
 
 // Sum of every holder's balance. By the ledger's invariant this equals total minted.
 uint64_t sumOfBalances(HolderRegistry& registry, Ledger& book) {
@@ -502,6 +503,73 @@ std::string sendTransferReceipts(Notifier& notifier, HolderRegistry& registry, c
 }
 
 // ---------------------------------------------------------------------------
+// Wallets + whitelisting
+// ---------------------------------------------------------------------------
+
+// A contract or wallet address: "0x" followed by 40 hex characters, and not 0x000...000 (the chain's "nothing here").
+bool looksLikeAddress(const std::string& s) {
+    if (s.size() != 42 || s[0] != '0' || (s[1] != 'x' && s[1] != 'X')) return false;
+    bool allZero = true;
+    for (size_t i = 2; i < s.size(); i++) {
+        if (!std::isxdigit(static_cast<unsigned char>(s[i]))) return false;
+        if (s[i] != '0') allZero = false;
+    }
+    return !allZero;
+}
+
+// The ID of another holder already using this wallet, or "" if it's free.
+// Letter case doesn't matter in addresses: 0xAB... and 0xab... are the same wallet.
+std::string walletOwner(const HolderRegistry& registry, const std::string& wallet, const std::string& exceptId = "") {
+    auto lower = [](std::string s) {
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    const std::string wanted = lower(wallet);
+    for (const auto& entry : registry.getHolders())
+        if (entry.first != exceptId && !entry.second.wallet.empty() && lower(entry.second.wallet) == wanted)
+            return entry.first;
+    return "";
+}
+
+// "0x4cA44A0B2098d65f6fd1B959E53FFd61bB5ac328" -> "0x4cA4...c328", for narrow table columns.
+std::string shortAddress(const std::string& s) {
+    return s.size() > 12 ? s.substr(0, 6) + "..." + s.substr(s.size() - 4) : s;
+}
+
+// Checks a wallet typed into a form. Returns "" if it's fine (or empty = no wallet), else the problem.
+std::string checkWallet(const HolderRegistry& registry, const std::string& wallet, const std::string& exceptId = "") {
+    if (wallet.empty()) return "";
+    if (!looksLikeAddress(wallet)) return "The wallet must be 0x followed by 40 hex characters.";
+    std::string owner = walletOwner(registry, wallet, exceptId);
+    if (!owner.empty()) return "That wallet already belongs to " + owner + ".";
+    return "";
+}
+
+// After a holder gets a wallet: if on-chain is switched on, queue their whitelisting on every
+// asset token. Returns a note for the status message ("" if there's nothing to say).
+std::string whitelistHolder(OnChainBridge& bridge, const HolderRegistry& registry, const AssetBook& assets,
+                            const std::set<std::string>& allowed, const std::string& holderId) {
+    const Holder* h = registry.findHolder(holderId);
+    if (!h || h->wallet.empty() || !bridge.enabled() || !bridge.isConfigured()) return "";
+    if (!approvedForChain(*h, allowed)) return " - not whitelisted on-chain (needs KYC and a permitted country)";
+    std::vector<WhitelistJob> jobs = buildWhitelistJobs(registry, assets.assets(), allowed, holderId);
+    if (jobs.empty()) return "";
+    bridge.whitelistAsync(jobs);
+    return " - whitelisting on " + std::to_string(jobs.size()) + " token(s) in the background (see On-Chain page)";
+}
+
+// After an asset gets a token: if on-chain is switched on, queue whitelisting every approved
+// holder with a wallet on it. Returns a note for the status message ("" if nothing was queued).
+std::string whitelistAssetHolders(OnChainBridge& bridge, const HolderRegistry& registry, const AssetBook& assets,
+                                  const std::set<std::string>& allowed, const std::string& assetId) {
+    if (!bridge.enabled() || !bridge.isConfigured()) return "";
+    std::vector<WhitelistJob> jobs = buildWhitelistJobs(registry, assets.assets(), allowed, "", assetId);
+    if (jobs.empty()) return "";
+    bridge.whitelistAsync(jobs);
+    return " Whitelisting " + std::to_string(jobs.size()) + " holder(s) on it in the background.";
+}
+
+// ---------------------------------------------------------------------------
 // Asset form checks
 // ---------------------------------------------------------------------------
 
@@ -513,17 +581,6 @@ bool validSymbol(const std::string& s) {
     return true;
 }
 
-// A contract address: "0x" followed by 40 hex characters, and not 0x000...000 (the chain's "nothing here").
-bool looksLikeContract(const std::string& s) {
-    if (s.size() != 42 || s[0] != '0' || (s[1] != 'x' && s[1] != 'X')) return false;
-    bool allZero = true;
-    for (size_t i = 2; i < s.size(); i++) {
-        if (!std::isxdigit(static_cast<unsigned char>(s[i]))) return false;
-        if (s[i] != '0') allZero = false;
-    }
-    return !allZero;
-}
-
 // Checks a new asset before anything is created. Returns "" if it's fine, else the problem.
 std::string checkNewAsset(const Asset& a, const AssetBook& assets) {
     for (const Asset& existing : assets.assets())
@@ -532,7 +589,7 @@ std::string checkNewAsset(const Asset& a, const AssetBook& assets) {
     if (!validSymbol(a.symbol))     return "The symbol must be 2-10 capital letters or digits.";
     if (a.maxSupply == 0)           return "Total tokens must be more than 0.";
     if (a.priceCents == 0)          return "The price must be at least $0.01.";
-    if (!a.contractAddress.empty() && !looksLikeContract(a.contractAddress))
+    if (!a.contractAddress.empty() && !looksLikeAddress(a.contractAddress))
                                     return "The contract must be 0x followed by 40 hex characters (not all zeros).";
     return "";
 }
@@ -556,6 +613,7 @@ bool addNewAsset(const Asset& a, AssetBook& assets, Database& db, std::string& s
 // ===========================================================================
 // THEME + FONTS
 // ===========================================================================
+
 void applyTheme() {
     ImGuiStyle& s = ImGui::GetStyle();
     ImGui::StyleColorsDark(&s);   // start from dark, then override everything visible
@@ -641,6 +699,7 @@ void loadFonts() {
 // ===========================================================================
 // NAV BAR + PAGE HEADER
 // ===========================================================================
+
 void drawNavBar(int& page, const AssetBook& assets, int& activeAsset) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -743,6 +802,7 @@ void drawPageHeader(int page, const Asset& asset) {
 // ===========================================================================
 // STATUS STRIP — row of key-number cards on every page (for the active asset)
 // ===========================================================================
+
 void drawStatusStrip(HolderRegistry& registry, Ledger& book, const Asset& asset, Audit& audit) {
     const uint64_t minted = sumOfBalances(registry, book);
     const float gap   = 16;
@@ -769,21 +829,25 @@ void drawStatusStrip(HolderRegistry& registry, Ledger& book, const Asset& asset,
 // ===========================================================================
 // TAB 1 — HOLDERS
 // ===========================================================================
+
 void drawHoldersTab(HolderRegistry& registry, AssetBook& assets, Ledger& book, const Asset& asset, Database& db,
-                    const std::vector<JurisdictionInfo>& countries, Notifier& notifier) {
+                    const std::vector<JurisdictionInfo>& countries, Notifier& notifier,
+                    OnChainBridge& bridge, const std::set<std::string>& allowed) {
     // ---- form values (static = kept between frames) ----
     static char name[64]     = "";
     static char email[128]   = "";
     static EmailCheck emailCheck;
+    static char wallet[64]   = "";
     static int  countryIndex = 0;
     static bool kyc          = true;
     static int  lockDays     = 0;
     static std::string status;
 
-    // ---- "add email to an existing holder" values ----
+    // ---- "update an existing holder" values ----
     static int  existingIndex = 0;
     static char existingEmail[128] = "";
     static EmailCheck existingCheck;
+    static char existingWallet[64] = "";
     static std::string existingStatus;
 
     const float height = fillHeight();
@@ -795,6 +859,9 @@ void drawHoldersTab(HolderRegistry& registry, AssetBook& assets, Ledger& book, c
     ImGui::SetNextItemWidth(-FLT_MIN);
     ImGui::InputTextWithHint("##name", "e.g. Jane Smith", name, sizeof(name));
     const bool emailVerified = emailVerifyFields("new_holder", email, sizeof(email), emailCheck, notifier);
+    fieldLabel("Wallet address (optional, needed for on-chain)");
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    ImGui::InputTextWithHint("##wallet", "0x...", wallet, sizeof(wallet), ImGuiInputTextFlags_CharsNoBlank);
     drawCountryPicker(countries, countryIndex);
     fieldLabel("Lock-up days");
     ImGui::SetNextItemWidth(-FLT_MIN);
@@ -804,10 +871,13 @@ void drawHoldersTab(HolderRegistry& registry, AssetBook& assets, Ledger& book, c
     ImGui::Dummy(ImVec2(0, 4));
 
     if (primaryButton("Register holder")) {
+        const std::string walletProblem = checkWallet(registry, wallet);
         if (name[0] == '\0') {
             status = "Enter a name first.";
         } else if (!emailVerified) {
             status = "Verify the holder's email first (Send code, then Verify).";
+        } else if (!walletProblem.empty()) {
+            status = walletProblem;
         } else if (countries.empty()) {
             status = "No countries loaded - cannot register.";
         } else {
@@ -817,6 +887,7 @@ void drawHoldersTab(HolderRegistry& registry, AssetBook& assets, Ledger& book, c
             h.jurisdictionCode = countries[countryIndex].code;
             h.lockupEndDate    = lockDays > 0 ? std::time(nullptr) + lockDays * SECONDS_PER_DAY : 0;
             h.email            = email;                // already verified above
+            h.wallet           = wallet;               // "" = no wallet (off-chain only)
 
             std::string id = registry.addHolder(h);   // ENGINE: create the holder
             if (id.empty()) {
@@ -826,24 +897,26 @@ void drawHoldersTab(HolderRegistry& registry, AssetBook& assets, Ledger& book, c
                 h.id = id;                             // the registry picked the ID; save it with that ID
                 status = "Registered " + id + " (" + std::string(name) + ")";
                 if (!db.saveHolderToDb(h)) status += " - NOT saved to database";   // DATABASE
-                name[0]  = '\0';                       // clear the form for the next person
-                email[0] = '\0';
+                else status += whitelistHolder(bridge, registry, assets, allowed, id);   // CHAIN (background)
+                name[0]   = '\0';                      // clear the form for the next person
+                email[0]  = '\0';
+                wallet[0] = '\0';
                 emailCheck = EmailCheck();
             }
         }
     }
     if (!status.empty()) ImGui::TextColored(ACCENT, "%s", status.c_str());
 
-    // ---- Existing holders (e.g. loaded from the database) can add a verified email too ----
+    // ---- Existing holders (e.g. registered before) can add a verified email or a wallet ----
     ImGui::Dummy(ImVec2(0, 8));
-    heading("Add email to a holder");
+    heading("Update a holder");
     std::vector<std::string> ids, labels;
     holderLists(registry, book, ids, labels);
     holderCombo("Holder", labels, existingIndex);
     if (!ids.empty()) {
         const Holder* picked = registry.findHolder(ids[existingIndex]);
         if (picked && !picked->email.empty())
-            ImGui::TextColored(GREY, "Current: %s", picked->email.c_str());
+            ImGui::TextColored(GREY, "Current email: %s", picked->email.c_str());
 
         const bool verified = emailVerifyFields("existing_holder", existingEmail, sizeof(existingEmail),
                                                 existingCheck, notifier);
@@ -859,6 +932,32 @@ void drawHoldersTab(HolderRegistry& registry, AssetBook& assets, Ledger& book, c
             existingCheck = EmailCheck();
         }
         ImGui::EndDisabled();
+
+        // Wallet: database first, so the app never shows a wallet the database refused.
+        ImGui::Dummy(ImVec2(0, 4));
+        if (picked && !picked->wallet.empty())
+            ImGui::TextColored(GREY, "Current wallet: %s", picked->wallet.c_str());
+        fieldLabel("Wallet address");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##existing_wallet", "0x...", existingWallet, sizeof(existingWallet),
+                                 ImGuiInputTextFlags_CharsNoBlank);
+        if (ImGui::Button("Save wallet", ImVec2(-FLT_MIN, 0)) && picked) {
+            const std::string problem = checkWallet(registry, existingWallet, picked->id);
+            if (existingWallet[0] == '\0') {
+                existingStatus = "Enter a wallet address first.";
+            } else if (!problem.empty()) {
+                existingStatus = problem;
+            } else if (!db.updateHolderWallet(picked->id, existingWallet)) {   // DATABASE
+                existingStatus = "Could not save the wallet to the database - not changed.";
+            } else {
+                Holder updated = *picked;
+                updated.wallet = existingWallet;
+                registry.updateHolder(updated);                               // ENGINE
+                existingStatus = "Saved wallet for " + updated.id +
+                                 whitelistHolder(bridge, registry, assets, allowed, updated.id);   // CHAIN
+                existingWallet[0] = '\0';
+            }
+        }
     }
     if (!existingStatus.empty()) ImGui::TextColored(ACCENT, "%s", existingStatus.c_str());
 
@@ -885,11 +984,12 @@ void drawHoldersTab(HolderRegistry& registry, AssetBook& assets, Ledger& book, c
     beginCard("holders_table", ImVec2(0, height));
     heading(("Holders (" + std::to_string(registry.getHolders().size()) + ")").c_str());
 
-    if (ImGui::BeginTable("holders", 8, TABLE_FLAGS | ImGuiTableFlags_ScrollY)) {
+    if (ImGui::BeginTable("holders", 9, TABLE_FLAGS | ImGuiTableFlags_ScrollY)) {
         ImGui::TableSetupScrollFreeze(0, 1);           // header stays visible while scrolling
         ImGui::TableSetupColumn("ID");
         ImGui::TableSetupColumn("Name");
         ImGui::TableSetupColumn("Email");
+        ImGui::TableSetupColumn("Wallet");
         ImGui::TableSetupColumn("Country");
         ImGui::TableSetupColumn("KYC");
         ImGui::TableSetupColumn("Lock-up");
@@ -909,6 +1009,12 @@ void drawHoldersTab(HolderRegistry& registry, AssetBook& assets, Ledger& book, c
             ImGui::TableNextColumn();
             if (h.email.empty()) ImGui::TextColored(GREY, "-");
             else                 ImGui::TextUnformatted(h.email.c_str());
+            ImGui::TableNextColumn();
+            if (h.wallet.empty()) ImGui::TextColored(GREY, "-");
+            else {
+                ImGui::TextUnformatted(shortAddress(h.wallet).c_str());
+                ImGui::SetItemTooltip("%s", h.wallet.c_str());   // hover to see the full address
+            }
             ImGui::TableNextColumn(); ImGui::TextUnformatted(h.jurisdictionCode.c_str());
             ImGui::TableNextColumn(); badge(h.KYCVerified ? "Verified" : "Pending", h.KYCVerified ? GREEN : RED);
             ImGui::TableNextColumn();
@@ -925,12 +1031,21 @@ void drawHoldersTab(HolderRegistry& registry, AssetBook& assets, Ledger& book, c
 // ===========================================================================
 // TAB 2 — MINT
 // ===========================================================================
-void drawMintTab(HolderRegistry& registry, Ledger& book, const Asset& asset, Database& db) {
+
+void drawMintTab(HolderRegistry& registry, Ledger& book, const Asset& asset, Database& db,
+                 OnChainBridge& bridge, const std::set<std::string>& allowed) {
     static int selected = 0;
     static int dollars  = 0;
     static std::string status;
     struct Issuance { std::string id; std::string symbol; uint64_t cents; uint64_t tokens; uint64_t refund; bool ok; };
     static std::vector<Issuance> issued;               // GUI's own list (the ledger's history is private)
+
+    // An on-chain mint waiting for its block. It runs on another thread so the window keeps drawing.
+    static std::future<ChainResult> mintJob;
+    static bool     minting = false;
+    static Issuance pendingMint;                       // what's being minted, to finish it afterwards
+    static std::string pendingAssetId;                 // the asset it started in (the user may switch)
+    static Ledger*  pendingBook = nullptr;             // that asset's ledger (never moves: see AssetBook)
 
     std::vector<std::string> ids, labels;
     holderLists(registry, book, ids, labels);
@@ -957,18 +1072,72 @@ void drawMintTab(HolderRegistry& registry, Ledger& book, const Asset& asset, Dat
     keyValue("Supply after", std::to_string(minted + tokens) + " / " + std::to_string(asset.maxSupply));
     ImGui::Dummy(ImVec2(0, 4));
 
-    if (primaryButton("Mint tokens") && !ids.empty()) {
+    // With on-chain on, tokens are minted on Sepolia FIRST, then saved, then shown in the app.
+    const bool onChain = bridge.enabled() && bridge.isConfigured();
+    if (onChain) ImGui::TextColored(GREEN, "On-chain is ON: tokens are also minted on Sepolia (about 15 s).");
+    else         ImGui::TextColored(GREY, "On-chain is OFF: this mint is recorded in the app only.");
+
+    ImGui::BeginDisabled(minting);                     // one mint at a time
+    bool clicked = primaryButton(onChain ? "Mint tokens on-chain" : "Mint tokens");
+    ImGui::EndDisabled();
+
+    if (clicked && !ids.empty()) {
         const std::string& id = ids[selected];
-        bool allowed = book.canMint(id, tokens);        // ENGINE: refuses 0 or past the supply cap
-        // DATABASE first, so memory never shows tokens the database doesn't have.
-        bool saved   = allowed && db.recordMintToDb(asset.id, id, tokens);
-        bool ok      = saved && book.mint(id, tokens);  // can't fail: canMint already checked
-        issued.push_back({id, asset.symbol, cents, tokens, refund, ok});
-        if (ok)                status = "Minted " + std::to_string(tokens) + " " + asset.symbol + " to " + id;
-        else if (allowed)      status = "Refused: could not save to the database - nothing minted.";
-        else if (tokens == 0)  status = "Enter at least " + money(asset.priceCents) + " (one token).";
-        else                   status = "Refused: only " + std::to_string(remaining) + " tokens left.";
+        const Holder* holder  = registry.findHolder(id);
+        bool allowedToMint = book.canMint(id, tokens);  // ENGINE: refuses 0 or past the supply cap
+
+        if (!allowedToMint) {
+            issued.push_back({id, asset.symbol, cents, tokens, refund, false});
+            status = tokens == 0 ? "Enter at least " + money(asset.priceCents) + " (one token)."
+                                 : "Refused: only " + std::to_string(remaining) + " tokens left.";
+        } else if (!onChain) {
+            // DATABASE first, so memory never shows tokens the database doesn't have.
+            bool ok = db.recordMintToDb(asset.id, id, tokens) && book.mint(id, tokens);
+            issued.push_back({id, asset.symbol, cents, tokens, refund, ok});
+            status = ok ? "Minted " + std::to_string(tokens) + " " + asset.symbol + " to " + id
+                        : "Refused: could not save to the database - nothing minted.";
+        } else if (asset.contractAddress.empty()) {
+            status = asset.symbol + " has no token contract - switch on-chain off to mint off-chain.";
+        } else if (!holder || holder->wallet.empty()) {
+            status = id + " has no wallet - add one on the Holders page first.";
+        } else if (!approvedForChain(*holder, allowed)) {
+            status = id + " can't hold tokens on-chain (needs KYC and a permitted country).";
+        } else {
+            // CHAIN first, in the background. Nothing is saved until it's in a block.
+            pendingMint    = {id, asset.symbol, cents, tokens, refund, false};
+            pendingAssetId = asset.id;
+            pendingBook    = &book;
+            minting        = true;
+            status         = "Minting " + std::to_string(tokens) + " " + asset.symbol + " to " + id + " on Sepolia...";
+            // Copies go into the thread; the bridge lives in main() until the app quits.
+            mintJob = std::async(std::launch::async, [&bridge, token = asset.contractAddress,
+                                                      wallet = holder->wallet, tokens]() {
+                return bridge.mintOnChain(token, wallet, tokens);
+            });
+        }
     }
+
+    // Checked once per frame: has the on-chain mint finished?
+    if (minting && mintJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        ChainResult chain = mintJob.get();
+        minting = false;
+        Issuance done = pendingMint;
+        const std::string what = std::to_string(done.tokens) + " " + done.symbol + " to " + done.id;
+        if (!chain.ok) {
+            status = "Not minted: " + chain.error + " - nothing was recorded.";
+        } else if (!db.recordMintToDb(pendingAssetId, done.id, done.tokens)) {          // DATABASE
+            // The tokens exist on-chain but not in the app. Say so plainly, with the transaction.
+            status = "RECONCILE: minted " + what + " on-chain (tx " + chain.txHash +
+                     ") but the database save failed. Fix the database, then restart.";
+        } else if (!pendingBook->mint(done.id, done.tokens)) {                            // ENGINE
+            status = "RECONCILE: minted and saved " + what + ", but the app refused it - restart to reload.";
+        } else {
+            done.ok = true;
+            status = "Minted " + what + " on-chain (tx " + shortAddress(chain.txHash) + ").";
+        }
+        issued.push_back(done);
+    }
+    if (minting) ImGui::TextColored(GREY, "Waiting for the mint to be confirmed...");
     if (!status.empty()) ImGui::TextColored(ACCENT, "%s", status.c_str());
 
     ImGui::Dummy(ImVec2(0, 8));
@@ -1011,6 +1180,7 @@ void drawMintTab(HolderRegistry& registry, Ledger& book, const Asset& asset, Dat
 // ===========================================================================
 // TAB 3 — TRANSFER
 // ===========================================================================
+
 void drawTransferTab(HolderRegistry& registry, Ledger& book, const Asset& asset, TransferCoordinator& coord,
                      Audit& audit, Notifier& notifier) {
     // A transfer waiting for the blockchain. The chain call runs on another thread so the window keeps drawing.
@@ -1047,6 +1217,9 @@ void drawTransferTab(HolderRegistry& registry, Ledger& book, const Asset& asset,
     ImGui::InputInt("##tokens", &amount);
     if (amount < 0) amount = 0;
     ImGui::Dummy(ImVec2(0, 4));
+
+    if (coord.needsChain()) ImGui::TextColored(GREEN, "On-chain is ON: approved transfers also settle on Sepolia.");
+    else                    ImGui::TextColored(GREY, "On-chain is OFF: this transfer settles in the app only.");
 
     ImGui::BeginDisabled(waiting);                    // one transfer at a time
     bool clicked = primaryButton("Submit transfer");
@@ -1143,6 +1316,7 @@ void drawTransferTab(HolderRegistry& registry, Ledger& book, const Asset& asset,
 // ===========================================================================
 // TAB 4 — AUDIT
 // ===========================================================================
+
 void drawAuditTab(Audit& audit) {
     static char holderFilter[16] = "";
     static bool failuresOnly     = false;
@@ -1196,6 +1370,7 @@ void drawAuditTab(Audit& audit) {
 // ===========================================================================
 // TAB 5 — REPORTS   (no buttons: everything is recalculated every frame)
 // ===========================================================================
+
 void drawReportsTab(HolderRegistry& registry, Ledger& book, const Asset& asset, Audit& audit) {
     uint64_t minted = sumOfBalances(registry, book);
     const uint64_t capTokens = std::max<uint64_t>(1, asset.maxSupply * CAP_BPS / 10000);   // e.g. 400 of 1600
@@ -1274,8 +1449,11 @@ void drawReportsTab(HolderRegistry& registry, Ledger& book, const Asset& asset, 
 
 // ===========================================================================
 // TAB 7 — ASSETS   (add an asset; pick which one every other page works on)
+//         Tab 6, On-Chain, is drawOnChainSettings() in OnChainPanel.cpp.
 // ===========================================================================
-void drawAssetsTab(AssetBook& assets, int& activeAsset, Database& db, OnChainBridge& bridge) {
+
+void drawAssetsTab(AssetBook& assets, int& activeAsset, Database& db, OnChainBridge& bridge,
+                   const HolderRegistry& registry, const std::set<std::string>& allowed) {
     static char   name[96]     = "";
     static char   symbol[16]   = "";
     static int    typeIndex    = 0;
@@ -1369,6 +1547,8 @@ void drawAssetsTab(AssetBook& assets, int& activeAsset, Database& db, OnChainBri
             });
         } else if (addNewAsset(a, assets, db, status)) {   // DATABASE first, then ENGINE
             activeAsset = static_cast<int>(assets.assets().size()) - 1;   // switch to the new asset
+            if (!a.contractAddress.empty())                                  // an existing token was pasted in
+                status += whitelistAssetHolders(bridge, registry, assets, allowed, a.id);   // CHAIN (background)
             name[0] = '\0'; symbol[0] = '\0'; contract[0] = '\0';
         }
     }
@@ -1383,6 +1563,7 @@ void drawAssetsTab(AssetBook& assets, int& activeAsset, Database& db, OnChainBri
             pendingAsset.contractAddress = result.tokenAddress;            // the address, filled in for you
             if (addNewAsset(pendingAsset, assets, db, status)) {
                 activeAsset = static_cast<int>(assets.assets().size()) - 1;
+                status += whitelistAssetHolders(bridge, registry, assets, allowed, pendingAsset.id);   // CHAIN
                 name[0] = '\0'; symbol[0] = '\0'; contract[0] = '\0';
             }
         }

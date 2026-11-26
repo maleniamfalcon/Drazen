@@ -8,13 +8,12 @@
 //
 //  Header-only (everything is inline), so the test target can check it too.
 //
+
 #pragma once
 #include "Asset.h"
 #include "HolderRegistry.h"
 #include "OnChainBridge.h"
 #include <set>
-#include <string>
-#include <vector>
 
 // Should this holder be approved on-chain? The same test as the C++ KYC and Jurisdiction
 // rules, so the contract only ever lets in holders the engine itself would approve.

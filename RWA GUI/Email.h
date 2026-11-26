@@ -1,16 +1,13 @@
 //
 //  Email.h
-//  RWA Tokenization
+//  RWA GUI
 //
 //  Created by Ubaid Khan on 11/17/26.
 //
+//  Sends email through Gmail: verification codes, and receipts when a transfer settles or is rejected.
+//  Settings come from the RWA_GMAIL_USER and RWA_GMAIL_APP_PASSWORD environment variables.
+//
 
-//
-//  Eail.h
-//  RWA GUI
-//
-//  Sends an email through Gmail when a transfer settles or is rejected.
-//
 #pragma once
 #include <mutex>
 #include <string>

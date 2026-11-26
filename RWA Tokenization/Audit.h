@@ -22,6 +22,7 @@ class Database;
 
 class Audit {
 public:
+    // When set, every new entry is also saved to the database.
     void setDatabase(Database* db) { db_ = db; }
 
     void record(const std::string& id, const std::string& event, bool passed, const std::string& reason);

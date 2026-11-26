@@ -1,12 +1,8 @@
 //
 //  Email.cpp
-//  RWA Tokenization
+//  RWA GUI
 //
 //  Created by Ubaid Khan on 11/17/26.
-//
-//
-//  Notifier.cpp
-//  RWA GUI
 //
 //  How sending an email works (SMTP):
 //    1. connect to smtp.gmail.com on port 465 with encryption (smtps://)
@@ -14,6 +10,7 @@
 //    3. say who it's from and who it's to
 //    4. upload the message: a few header lines, a blank line, then the body
 //
+
 #include "Email.h"
 #include <curl/curl.h>
 #include <cstdlib>
@@ -72,12 +69,12 @@ bool Notifier::sendNow(const std::string& subject, const std::string& body, std:
 }
 
 bool Notifier::sendTo(const std::string& to, const std::string& subject, const std::string& body, std::string& error) const {
-    if (!isConfigured()) { error = "Error: Try Again"; return false; }
-    
-    if (to.empty())      { error = "No recipient address.";                  return false; }
+    if (!isConfigured()) { error = "Error: Try Again";       return false; }
+    if (to.empty())      { error = "No recipient address."; return false; }
+
     // A line break in a header would let someone add their own headers (e.g. a hidden Bcc).
-        auto hasLineBreak = [](const std::string& s) { return s.find_first_of("\r\n") != std::string::npos; };
-        if (hasLineBreak(to) || hasLineBreak(subject)) { error = "Address or subject contains a line break."; return false; }
+    auto hasLineBreak = [](const std::string& s) { return s.find_first_of("\r\n") != std::string::npos; };
+    if (hasLineBreak(to) || hasLineBreak(subject)) { error = "Address or subject contains a line break."; return false; }
 
     // The message: headers, a blank line, then the body. Email lines end with \r\n.
     Upload up;
@@ -158,4 +155,3 @@ bool Notifier::lastSucceeded() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return lastOk_;
 }
-

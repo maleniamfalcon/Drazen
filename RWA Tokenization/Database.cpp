@@ -1,8 +1,16 @@
+//
+//  Database.cpp
+//  RWA Tokenization
+//
+//  Created by Ubaid Khan on 9/30/26.
+//
+
 #include "Database.h"
-#include <sqlite3.h>
 #include <cstdlib>
 
-//Complete
+// ======================================================================
+// Connection and schema migrations
+// ======================================================================
 
 // Full path to the database file, from the RWA_DB_PATH environment variable (set it in each scheme).
 static std::string dbPath() {
@@ -97,12 +105,24 @@ static bool toV5(sqlite3* db) {
         "UPDATE mint SET asset_id = 'MAPLE1427';");
 }
 
+// v6: a wallet belongs to one holder only, or two people's tokens would mix on-chain.
+// lower(): addresses are the same wallet whatever the letter case (0xAB... = 0xab...).
+// WHERE wallet IS NOT NULL: any number of holders may have no wallet.
+static bool toV6(sqlite3* db) {
+    return exec(db, "CREATE UNIQUE INDEX idx_holder_wallet ON holder(lower(wallet)) WHERE wallet IS NOT NULL;");
+}
+
+// v7: small app settings that should survive a restart, e.g. whether on-chain settlement is on.
+static bool toV7(sqlite3* db) {
+    return exec(db, "CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);");
+}
+
 static void migrate(sqlite3* db) {
     static bool done = false;                         // once per app run
     if (done) return;
     done = true;
 
-    bool (*steps[])(sqlite3*) = { toV1, toV2, toV3, toV4, toV5 };   // steps[i] upgrades version i to i + 1
+    bool (*steps[])(sqlite3*) = { toV1, toV2, toV3, toV4, toV5, toV6, toV7 };   // steps[i] upgrades version i to i + 1
     const int count = sizeof(steps) / sizeof(steps[0]);
 
     int version = 0;
@@ -140,6 +160,9 @@ static std::string columnText(sqlite3_stmt* stmt, int col) {
     return p ? reinterpret_cast<const char*>(p) : "";
 }
 
+// ======================================================================
+// Jurisdictions
+// ======================================================================
 
 std::set<std::string> Database::loadAllowedJurisdictions() {
     std::set<std::string> allowed;
@@ -186,7 +209,9 @@ std::vector<JurisdictionInfo> Database::loadAllJurisdictions() {
     return all;
 }
 
-
+// ======================================================================
+// Holders
+// ======================================================================
 
 // Columns every holder query selects, in the order holderFromRow() reads them.
 // lock_up_end_date is stored as text ("2026-09-30" or "2026-09-30T12:00:00Z");
@@ -256,6 +281,199 @@ int Database::loadAllHoldersFromDb(HolderRegistry& registry) {
     sqlite3_close(db);
     return loaded;
 }
+
+bool Database::saveHolderToDb(const Holder& h) {
+    sqlite3* db = openDb();
+    if (db == nullptr) return false;
+
+    // ?5 is the lock-up end in Unix seconds; 0 is stored as NULL (no lock-up),
+    // anything else as UTC text like "2026-12-17T14:30:00Z".
+    // ?6 is the email and ?7 the wallet address; an empty one is stored as NULL.
+    const char* sql = "INSERT INTO holder (holder_id, name, kyc_verified, jurisdiction_code, lock_up_end_date, email, wallet) "
+                      "VALUES (?1, ?2, ?3, ?4, "
+                      "CASE WHEN ?5 > 0 THEN strftime('%Y-%m-%dT%H:%M:%SZ', ?5, 'unixepoch') END, NULLIF(?6, ''), NULLIF(?7, ''));";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        std::cerr << "Query failed: " << sqlite3_errmsg(db) << "\n";
+        sqlite3_close(db);
+        return false;
+    }
+    sqlite3_bind_text (stmt, 1, h.id.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text (stmt, 2, h.name.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int  (stmt, 3, h.KYCVerified ? 1 : 0);
+    sqlite3_bind_text (stmt, 4, h.jurisdictionCode.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt, 5, static_cast<sqlite3_int64>(h.lockupEndDate));
+    sqlite3_bind_text (stmt, 6, h.email.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text (stmt, 7, h.wallet.c_str(), -1, SQLITE_TRANSIENT);
+
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE;   // DONE means the insert worked
+    if (!ok) std::cerr << "Insert failed: " << sqlite3_errmsg(db) << "\n";
+
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return ok;
+}
+
+bool Database::updateHolderEmail(const std::string& holderId, const std::string& email) {
+    sqlite3* db = openDb();
+    if (db == nullptr) return false;
+
+    const char* sql = "UPDATE holder SET email = NULLIF(?1, '') WHERE holder_id = ?2;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        std::cerr << "Query failed: " << sqlite3_errmsg(db) << "\n";
+        sqlite3_close(db);
+        return false;
+    }
+    sqlite3_bind_text(stmt, 1, email.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, holderId.c_str(), -1, SQLITE_TRANSIENT);
+
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;   // exactly one holder changed
+    if (!ok) std::cerr << "Email update failed for " << holderId << ": " << sqlite3_errmsg(db) << "\n";
+
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return ok;
+}
+
+bool Database::updateHolderWallet(const std::string& holderId, const std::string& wallet) {
+    sqlite3* db = openDb();
+    if (db == nullptr) return false;
+
+    // The unique index from migration v6 refuses a wallet another holder already has.
+    const char* sql = "UPDATE holder SET wallet = NULLIF(?1, '') WHERE holder_id = ?2;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        std::cerr << "Query failed: " << sqlite3_errmsg(db) << "\n";
+        sqlite3_close(db);
+        return false;
+    }
+    sqlite3_bind_text(stmt, 1, wallet.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, holderId.c_str(), -1, SQLITE_TRANSIENT);
+
+    bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;   // exactly one holder changed
+    if (!ok) std::cerr << "Wallet update failed for " << holderId << ": " << sqlite3_errmsg(db) << "\n";
+
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return ok;
+}
+
+// ======================================================================
+// Assets
+// ======================================================================
+
+std::vector<Asset> Database::loadAssets() {
+    std::vector<Asset> out;
+    sqlite3* db = openDb();
+    if (db == nullptr) return out;
+
+    const char* sql = "SELECT asset_id, name, symbol, asset_type, total_supply, price_cents, contract_address "
+                      "FROM asset ORDER BY rowid;";      // rowid = the order they were added
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            Asset a;
+            a.id              = columnText(stmt, 0);
+            a.name            = columnText(stmt, 1);
+            a.symbol          = columnText(stmt, 2);
+            a.type            = assetTypeFromString(columnText(stmt, 3));
+            a.maxSupply       = static_cast<uint64_t>(sqlite3_column_int64(stmt, 4));
+            a.priceCents      = static_cast<uint64_t>(sqlite3_column_int64(stmt, 5));
+            a.contractAddress = columnText(stmt, 6);       // NULL -> "" (off-chain only)
+            out.push_back(a);
+        }
+    } else {
+        std::cerr << "loadAssets failed: " << sqlite3_errmsg(db) << "\n";
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return out;
+}
+
+bool Database::saveAsset(const Asset& a) {
+    sqlite3* db = openDb();
+    if (db == nullptr) return false;
+
+    // An empty contract address is stored as NULL (the column is UNIQUE, and many assets have none).
+    const char* sql = "INSERT INTO asset (asset_id, name, symbol, asset_type, total_supply, price_cents, contract_address) "
+                      "VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULLIF(?7, ''));";
+    sqlite3_stmt* stmt = nullptr;
+    bool ok = sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK;
+    if (ok) {
+        sqlite3_bind_text (stmt, 1, a.id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text (stmt, 2, a.name.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text (stmt, 3, a.symbol.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text (stmt, 4, toString(a.type).c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(stmt, 5, static_cast<sqlite3_int64>(a.maxSupply));
+        sqlite3_bind_int64(stmt, 6, static_cast<sqlite3_int64>(a.priceCents));
+        sqlite3_bind_text (stmt, 7, a.contractAddress.c_str(), -1, SQLITE_TRANSIENT);
+        ok = sqlite3_step(stmt) == SQLITE_DONE;
+    }
+    if (!ok) std::cerr << "saveAsset failed: " << sqlite3_errmsg(db) << "\n";
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return ok;
+}
+
+int Database::loadHoldings(const std::string& assetId, Ledger& book) {
+    sqlite3* db = openDb();
+    if (db == nullptr) return -1;
+
+    const char* sql = "SELECT holder_id, balance FROM holding WHERE asset_id = ?1 AND balance > 0;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
+        std::cerr << "loadHoldings failed: " << sqlite3_errmsg(db) << "\n";
+        sqlite3_close(db);
+        return -1;
+    }
+    sqlite3_bind_text(stmt, 1, assetId.c_str(), -1, SQLITE_TRANSIENT);
+
+    int restored = 0;
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        std::string holderId = columnText(stmt, 0);
+        uint64_t balance = static_cast<uint64_t>(sqlite3_column_int64(stmt, 1));
+        // Restoring goes through mint(), so the ledger's supply counter stays correct.
+        if (book.mint(holderId, balance)) restored++;
+        else std::cerr << "Could not restore " << balance << " " << assetId << " for " << holderId << "\n";
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return restored;
+}
+
+std::vector<Transfer> Database::loadHistory(const std::string& assetId) {
+    std::vector<Transfer> out;
+    sqlite3* db = openDb();
+    if (db == nullptr) return out;
+
+    // One asset's mints and transfers in one list, oldest first. Mints use "MINT" as the sender, like Ledger::mint.
+    const char* sql =
+        "SELECT 'MINT', holder_id, amount, CAST(strftime('%s', created_at) AS INTEGER) FROM mint WHERE asset_id = ?1 "
+        "UNION ALL "
+        "SELECT from_holder_id, to_holder_id, amount, CAST(strftime('%s', timestamp) AS INTEGER) FROM transfer "
+        "WHERE asset_id = ?1 "
+        "ORDER BY 4;";
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, assetId.c_str(), -1, SQLITE_TRANSIENT);
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            out.push_back({columnText(stmt, 0), columnText(stmt, 1),
+                           static_cast<uint64_t>(sqlite3_column_int64(stmt, 2)),
+                           static_cast<std::time_t>(sqlite3_column_int64(stmt, 3))});
+        }
+    } else {
+        std::cerr << "loadHistory failed: " << sqlite3_errmsg(db) << "\n";
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return out;
+}
+
+// ======================================================================
+// Mints and transfers
+// ======================================================================
+
 // Adds delta (can be negative) to one holder's balance of one asset.
 // Fails if the holder or asset doesn't exist, or the balance would go below 0.
 bool Database::adjustBalance(sqlite3* db, const std::string& assetId, const std::string& holderId, sqlite3_int64 delta) {
@@ -349,59 +567,48 @@ bool Database::recordTransferToDb(const std::string& assetId, const std::string&
     return ok;
 }
 
-bool Database::saveHolderToDb(const Holder& h) {
+// ======================================================================
+// Settings
+// ======================================================================
+
+std::string Database::getSetting(const std::string& key, const std::string& fallback) {
+    sqlite3* db = openDb();
+    if (db == nullptr) return fallback;
+
+    std::string value = fallback;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT value FROM setting WHERE key = ?1;", -1, &stmt, nullptr) == SQLITE_OK) {
+        sqlite3_bind_text(stmt, 1, key.c_str(), -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(stmt) == SQLITE_ROW) value = columnText(stmt, 0);
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return value;
+}
+
+bool Database::setSetting(const std::string& key, const std::string& value) {
     sqlite3* db = openDb();
     if (db == nullptr) return false;
 
-    // ?5 is the lock-up end in Unix seconds; 0 is stored as NULL (no lock-up),
-    // anything else as UTC text like "2026-12-17T14:30:00Z".
-    // ?6 is the email and ?7 the wallet address; an empty one is stored as NULL.
-    const char* sql = "INSERT INTO holder (holder_id, name, kyc_verified, jurisdiction_code, lock_up_end_date, email, wallet) "
-                      "VALUES (?1, ?2, ?3, ?4, "
-                      "CASE WHEN ?5 > 0 THEN strftime('%Y-%m-%dT%H:%M:%SZ', ?5, 'unixepoch') END, NULLIF(?6, ''), NULLIF(?7, ''));";
+    // INSERT OR REPLACE: creates the row the first time, overwrites it after that.
     sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
-        std::cerr << "Query failed: " << sqlite3_errmsg(db) << "\n";
-        sqlite3_close(db);
-        return false;
+    bool ok = sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO setting (key, value) VALUES (?1, ?2);",
+                                 -1, &stmt, nullptr) == SQLITE_OK;
+    if (ok) {
+        sqlite3_bind_text(stmt, 1, key.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(stmt, 2, value.c_str(), -1, SQLITE_TRANSIENT);
+        ok = sqlite3_step(stmt) == SQLITE_DONE;
     }
-    sqlite3_bind_text (stmt, 1, h.id.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text (stmt, 2, h.name.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int  (stmt, 3, h.KYCVerified ? 1 : 0);
-    sqlite3_bind_text (stmt, 4, h.jurisdictionCode.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int64(stmt, 5, static_cast<sqlite3_int64>(h.lockupEndDate));
-    sqlite3_bind_text (stmt, 6, h.email.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text (stmt, 7, h.wallet.c_str(), -1, SQLITE_TRANSIENT);
-
-    bool ok = sqlite3_step(stmt) == SQLITE_DONE;   // DONE means the insert worked
-    if (!ok) std::cerr << "Insert failed: " << sqlite3_errmsg(db) << "\n";
-
+    if (!ok) std::cerr << "setSetting failed: " << sqlite3_errmsg(db) << "\n";
     sqlite3_finalize(stmt);
     sqlite3_close(db);
     return ok;
 }
 
-bool Database::updateHolderEmail(const std::string& holderId, const std::string& email) {
-    sqlite3* db = openDb();
-    if (db == nullptr) return false;
+// ======================================================================
+// Audit
+// ======================================================================
 
-    const char* sql = "UPDATE holder SET email = NULLIF(?1, '') WHERE holder_id = ?2;";
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
-        std::cerr << "Query failed: " << sqlite3_errmsg(db) << "\n";
-        sqlite3_close(db);
-        return false;
-    }
-    sqlite3_bind_text(stmt, 1, email.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(stmt, 2, holderId.c_str(), -1, SQLITE_TRANSIENT);
-
-    bool ok = sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1;   // exactly one holder changed
-    if (!ok) std::cerr << "Email update failed for " << holderId << ": " << sqlite3_errmsg(db) << "\n";
-
-    sqlite3_finalize(stmt);
-    sqlite3_close(db);
-    return ok;
-}
 bool Database::insertAudit(const AuditEntry& e) {
     sqlite3* db = openDb();
     if (db == nullptr) return false;
@@ -444,111 +651,4 @@ std::vector<AuditEntry> Database::loadAudit() {
     sqlite3_finalize(stmt);
     sqlite3_close(db);
     return out;
-}
-
-std::vector<Transfer> Database::loadHistory(const std::string& assetId) {
-    std::vector<Transfer> out;
-    sqlite3* db = openDb();
-    if (db == nullptr) return out;
-
-    // One asset's mints and transfers in one list, oldest first. Mints use "MINT" as the sender, like Ledger::mint.
-    const char* sql =
-        "SELECT 'MINT', holder_id, amount, CAST(strftime('%s', created_at) AS INTEGER) FROM mint WHERE asset_id = ?1 "
-        "UNION ALL "
-        "SELECT from_holder_id, to_holder_id, amount, CAST(strftime('%s', timestamp) AS INTEGER) FROM transfer "
-        "WHERE asset_id = ?1 "
-        "ORDER BY 4;";
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-        sqlite3_bind_text(stmt, 1, assetId.c_str(), -1, SQLITE_TRANSIENT);
-        while (sqlite3_step(stmt) == SQLITE_ROW) {
-            out.push_back({columnText(stmt, 0), columnText(stmt, 1),
-                           static_cast<uint64_t>(sqlite3_column_int64(stmt, 2)),
-                           static_cast<std::time_t>(sqlite3_column_int64(stmt, 3))});
-        }
-    } else {
-        std::cerr << "loadHistory failed: " << sqlite3_errmsg(db) << "\n";
-    }
-    sqlite3_finalize(stmt);
-    sqlite3_close(db);
-    return out;
-}
-
-std::vector<Asset> Database::loadAssets() {
-    std::vector<Asset> out;
-    sqlite3* db = openDb();
-    if (db == nullptr) return out;
-
-    const char* sql = "SELECT asset_id, name, symbol, asset_type, total_supply, price_cents, contract_address "
-                      "FROM asset ORDER BY rowid;";      // rowid = the order they were added
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK) {
-        while (sqlite3_step(stmt) == SQLITE_ROW) {
-            Asset a;
-            a.id              = columnText(stmt, 0);
-            a.name            = columnText(stmt, 1);
-            a.symbol          = columnText(stmt, 2);
-            a.type            = assetTypeFromString(columnText(stmt, 3));
-            a.maxSupply       = static_cast<uint64_t>(sqlite3_column_int64(stmt, 4));
-            a.priceCents      = static_cast<uint64_t>(sqlite3_column_int64(stmt, 5));
-            a.contractAddress = columnText(stmt, 6);       // NULL -> "" (off-chain only)
-            out.push_back(a);
-        }
-    } else {
-        std::cerr << "loadAssets failed: " << sqlite3_errmsg(db) << "\n";
-    }
-    sqlite3_finalize(stmt);
-    sqlite3_close(db);
-    return out;
-}
-
-bool Database::saveAsset(const Asset& a) {
-    sqlite3* db = openDb();
-    if (db == nullptr) return false;
-
-    // An empty contract address is stored as NULL (the column is UNIQUE, and many assets have none).
-    const char* sql = "INSERT INTO asset (asset_id, name, symbol, asset_type, total_supply, price_cents, contract_address) "
-                      "VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULLIF(?7, ''));";
-    sqlite3_stmt* stmt = nullptr;
-    bool ok = sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) == SQLITE_OK;
-    if (ok) {
-        sqlite3_bind_text (stmt, 1, a.id.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text (stmt, 2, a.name.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text (stmt, 3, a.symbol.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_text (stmt, 4, toString(a.type).c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int64(stmt, 5, static_cast<sqlite3_int64>(a.maxSupply));
-        sqlite3_bind_int64(stmt, 6, static_cast<sqlite3_int64>(a.priceCents));
-        sqlite3_bind_text (stmt, 7, a.contractAddress.c_str(), -1, SQLITE_TRANSIENT);
-        ok = sqlite3_step(stmt) == SQLITE_DONE;
-    }
-    if (!ok) std::cerr << "saveAsset failed: " << sqlite3_errmsg(db) << "\n";
-    sqlite3_finalize(stmt);
-    sqlite3_close(db);
-    return ok;
-}
-
-int Database::loadHoldings(const std::string& assetId, Ledger& book) {
-    sqlite3* db = openDb();
-    if (db == nullptr) return -1;
-
-    const char* sql = "SELECT holder_id, balance FROM holding WHERE asset_id = ?1 AND balance > 0;";
-    sqlite3_stmt* stmt = nullptr;
-    if (sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr) != SQLITE_OK) {
-        std::cerr << "loadHoldings failed: " << sqlite3_errmsg(db) << "\n";
-        sqlite3_close(db);
-        return -1;
-    }
-    sqlite3_bind_text(stmt, 1, assetId.c_str(), -1, SQLITE_TRANSIENT);
-
-    int restored = 0;
-    while (sqlite3_step(stmt) == SQLITE_ROW) {
-        std::string holderId = columnText(stmt, 0);
-        uint64_t balance = static_cast<uint64_t>(sqlite3_column_int64(stmt, 1));
-        // Restoring goes through mint(), so the ledger's supply counter stays correct.
-        if (book.mint(holderId, balance)) restored++;
-        else std::cerr << "Could not restore " << balance << " " << assetId << " for " << holderId << "\n";
-    }
-    sqlite3_finalize(stmt);
-    sqlite3_close(db);
-    return restored;
 }

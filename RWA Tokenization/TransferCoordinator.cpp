@@ -4,11 +4,14 @@
 //
 //  Created by Ubaid Khan on 11/9/26.
 //
-#include "TransferCoordinator.h"
-#include "OnChainBridge.h"
-#include "Database.h"
 
-TransferCoordinator::TransferCoordinator(HolderRegistry& registry, Ledger& book, ComplianceEngine& engine, Audit& audit, CustodyModule& custody) : registry_(registry), ledger_(&book), engine_(engine), audit_(audit), custody_(custody) {}
+#include "TransferCoordinator.h"
+#include "Database.h"
+#include "OnChainBridge.h"
+
+TransferCoordinator::TransferCoordinator(HolderRegistry& registry, Ledger& book, ComplianceEngine& engine,
+                                         Audit& audit, CustodyModule& custody)
+    : registry_(registry), ledger_(&book), engine_(engine), audit_(audit), custody_(custody) {}
 
 PendingTransfer TransferCoordinator::begin(const std::string& from, const std::string& to, uint64_t amount) {
     PendingTransfer p;

@@ -1,17 +1,24 @@
-//  RWA Tests/main.cpp — one function per module. Exit code 0 = everything passed.
-#include "HolderRegistry.h"
-#include "Ledger.h"
+//
+//  main.cpp
+//  RWA Tests
+//
+//  One test function per module. Exit code 0 = everything passed.
+//
+
+#include "Asset.h"
 #include "Audit.h"
-#include "CustodyModule.h"
 #include "ComplianceRuleEngine.h"
-#include "KYCRule.h"
+#include "CustodyModule.h"
+#include "Database.h"
+#include "HolderRegistry.h"
 #include "JurisdictionRule.h"
+#include "KYCRule.h"
+#include "Ledger.h"
 #include "LockupRule.h"
+#include "OnChainBridge.h"
 #include "OwnershipCapRule.h"
 #include "TransferCoordinator.h"
-#include "Asset.h"
-#include "Database.h"
-#include "OnChainBridge.h"
+#include "Whitelist.h"
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -192,6 +199,32 @@ static void testAssetBook() {
     CHECK(audit.getEntries().back().event == "ON-CHAIN");
 }
 
+static void testWhitelistJobs() {
+    const std::set<std::string> allowed = {"US", "GB"};
+    HolderRegistry reg;
+    auto withWallet = [](Holder h, const std::string& wallet) { h.wallet = wallet; return h; };
+    reg.addHolder(withWallet(person("OK"), "0x1111111111111111111111111111111111111111"));             // approved
+    reg.addHolder(person("NOWALLET"));                                                                  // no wallet
+    reg.addHolder(withWallet(person("NOKYC", false), "0x2222222222222222222222222222222222222222"));   // no KYC
+    reg.addHolder(withWallet(person("DE", true, "DE"), "0x3333333333333333333333333333333333333333")); // restricted country
+
+    CHECK(approvedForChain(*reg.findHolder("OK"), allowed));
+    CHECK(!approvedForChain(*reg.findHolder("NOKYC"), allowed));
+    CHECK(!approvedForChain(*reg.findHolder("DE"), allowed));
+
+    const std::vector<Asset> assets = {
+        {"HOUSE", "A house", "HOUSE", AssetType::Property, 100, 100, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+        {"GOLD", "Gold", "GOLD", AssetType::Commodity, 100, 100, "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+        {"ART", "Painting", "ART", AssetType::Art, 100, 100, ""},   // no token: never whitelisted
+    };
+    std::vector<WhitelistJob> all = buildWhitelistJobs(reg, assets, allowed);
+    CHECK(all.size() == 2);                                     // only OK, on HOUSE and GOLD
+    for (const WhitelistJob& j : all) CHECK(j.holderId == "OK");
+    CHECK(buildWhitelistJobs(reg, assets, allowed, "OK", "GOLD").size() == 1);   // one holder, one asset
+    CHECK(buildWhitelistJobs(reg, assets, allowed, "OK", "ART").empty());       // asset without a token
+    CHECK(buildWhitelistJobs(reg, assets, allowed, "DE").empty());              // not approved
+}
+
 // Builds a throwaway database in the ORIGINAL shape (before any migration), points the app at it,
 // and checks the whole save / reload cycle. The migrations run on the first openDb().
 static void testDatabase() {
@@ -248,6 +281,27 @@ static void testDatabase() {
     CHECK(db.loadHistory("GOLD").size() == 2);                  // one mint + one transfer
     CHECK(db.loadHistory("MAPLE1427").size() == 1);             // one mint
 
+    // Wallets: saved, reloaded, and never shared between two holders (migration v6).
+    const std::string w1 = "0x4cA44A0B2098d65f6fd1B959E53FFd61bB5ac328";
+    CHECK(db.updateHolderWallet("A0001", w1));
+    CHECK(!db.updateHolderWallet("A0002", w1));                 // same wallet, another holder
+    CHECK(!db.updateHolderWallet("A0002", "0x4ca44a0b2098d65f6fd1b959e53ffd61bb5ac328"));   // case doesn't matter
+    CHECK(!db.updateHolderWallet("NOPE", "0x6611b23190B0fd8B4633813162bF7716Ed5612CB"));   // unknown holder
+    Holder c = person("A0003");
+    c.wallet = w1;
+    CHECK(!db.saveHolderToDb(c));                               // a NEW holder can't take it either
+    HolderRegistry reg2;
+    CHECK(db.loadAllHoldersFromDb(reg2) == 2);
+    CHECK(reg2.findHolder("A0001") && reg2.findHolder("A0001")->wallet == w1);
+    CHECK(reg2.findHolder("A0002") && reg2.findHolder("A0002")->wallet.empty());
+
+    // Settings survive a "restart" (a fresh Database object reads what the old one saved).
+    CHECK(db.getSetting("onchain_enabled", "0") == "0");        // never saved: the fallback
+    CHECK(db.setSetting("onchain_enabled", "1"));
+    CHECK(Database().getSetting("onchain_enabled", "0") == "1");
+    CHECK(db.setSetting("onchain_enabled", "0"));               // overwriting works too
+    CHECK(Database().getSetting("onchain_enabled", "1") == "0");
+
     std::remove(path.c_str());
 }
 
@@ -259,6 +313,7 @@ int main() {
     testLedger();
     testCoordinator();
     testAssetBook();
+    testWhitelistJobs();
     testDatabase();
     std::cout << g_passed << " passed, " << g_failed << " failed\n";
     return g_failed == 0 ? 0 : 1;
