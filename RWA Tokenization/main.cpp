@@ -2,8 +2,7 @@
 //  main.cpp
 //  RWA Tokenization
 //
-//  Console entry point: registers a few sample holders, then runs the full simulation
-//  (see simulation.cpp).
+//  Console entry point: registers a few sample holders.
 //
 
 #include "common.h"
@@ -20,7 +19,6 @@
 #include "OwnershipCapRule.h"
 #include "TransferCoordinator.h"
 #include "TransferRequest.h"
-#include "simulation.h"
 
 Holder makeHolder(const std::string& name, bool kyc, const std::string& country, time_t lockupEnd) {
     Holder h;
@@ -43,6 +41,4 @@ int main() {
     std::string User4 = register_.addHolder(makeHolder("Fraz Javed",   true, "US", 0));
     std::string User5 = register_.addHolder(makeHolder("Bilal Javed",  true, "GB", 0));
     std::string User6 = register_.addHolder(makeHolder("Maheen Riaz",  true, "US", 0));
-
-    runSimulation();
 }
