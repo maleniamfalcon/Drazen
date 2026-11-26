@@ -1,16 +1,14 @@
-
-
+//
 //  ComplianceRuleEngine.cpp
 //  RWA Tokenization
 //
 //  Created by Ubaid Khan on 9/24/26.
-
-#include "ComplianceRuleEngine.h"
 //
 
+#include "ComplianceRuleEngine.h"
 
-void ComplianceEngine::addRule(std::unique_ptr<ComplianceRule> ruled) {
-    rules_.push_back(std::move(ruled));
+void ComplianceEngine::addRule(std::unique_ptr<ComplianceRule> rule) {
+    rules_.push_back(std::move(rule));
 }
 
 ComplianceReport ComplianceEngine::evaluate(const TransferContext& ctx) const {

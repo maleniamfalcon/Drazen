@@ -4,19 +4,20 @@
 //
 //  Created by Ubaid Khan on 11/9/26.
 //
+//  Runs a transfer end to end: compliance checks, custody hold, optional on-chain
+//  settlement, then the database and the ledger.
+//
+
 #pragma once
 #include "common.h"
 #include "Asset.h"
+#include "Audit.h"
 #include "ComplianceRule.h"
 #include "ComplianceRuleEngine.h"
 #include "CustodyModule.h"
-#include "Audit.h"
 #include "Holder.h"
 #include "HolderRegistry.h"
 #include "Ledger.h"
-#include <ctime>
-#include <string>
-
 
 class OnChainBridge;
 class Database;
@@ -37,16 +38,6 @@ struct PendingTransfer {
 };
 
 class TransferCoordinator {
-private:
-    HolderRegistry& registry_;
-    Ledger* ledger_;                  // the active asset's ledger
-    Asset asset_;                     // the active asset (a copy: id, symbol, contract address)
-    ComplianceEngine& engine_;
-    Audit& audit_;
-    CustodyModule& custody_;
-    OnChainBridge* bridge_ = nullptr;
-    Database* db_ = nullptr;
-
 public:
     // 'ledger' is the starting asset's ledger. One-asset programs (main.cpp, simulation, tests)
     // just use this; the GUI calls setActiveAsset() when the user picks another asset.
@@ -69,4 +60,14 @@ public:
 
     // All three steps in a row, for main.cpp, simulation.cpp and the tests.
     bool submit(const std::string& from, const std::string& to, uint64_t amount);
+
+private:
+    HolderRegistry& registry_;
+    Ledger* ledger_;                  // the active asset's ledger
+    Asset asset_;                     // the active asset (a copy: id, symbol, contract address)
+    ComplianceEngine& engine_;
+    Audit& audit_;
+    CustodyModule& custody_;
+    OnChainBridge* bridge_ = nullptr;
+    Database* db_ = nullptr;
 };
