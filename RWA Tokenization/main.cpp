@@ -31,6 +31,7 @@ Holder makeHolder(const std::string& name, bool kyc, const std::string& country,
 
 int main() {
     // Verified, allowed and unlocked: these can trade freely.
+    //Console Test Runs::
     HolderRegistry register_;
     register_.IdNum(1);
     register_.IdChar('A');
