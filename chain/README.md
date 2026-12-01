@@ -1,4 +1,4 @@
-# Draza — Solidity contracts (Foundry)
+# Drazen — Solidity contracts (Foundry)
 
 These are the on-chain half of the RWA tokenization capstone. The C++ app ([`../README.md`](../README.md)) runs the full compliance rule set. These contracts enforce the hard minimum on-chain, so tokens can never reach an unapproved wallet, even outside the app.
 
